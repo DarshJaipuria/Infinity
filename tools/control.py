@@ -1,6 +1,5 @@
 from . import tool
 from core import memory
-import utils
 
 try:
     from core import desktop

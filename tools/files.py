@@ -1025,3 +1025,50 @@ def read_json(path):
         return out
     except Exception as e:
         return f"Error reading JSON: {e}"
+
+# =====================================================================
+#  Ported from functions/ (find_in_file, read_metadata) + a compat adapter
+# =====================================================================
+@tool(description="Search a text file for a word or phrase. Returns 'line number: text' for each match.",
+      category="files")
+def find_in_file(path: str, query: str, case_sensitive: bool = False, max_matches: int = 20) -> str:
+    if not str(query or "").strip():
+        return "Search query cannot be empty."
+    p = _locate_existing(path)
+    if not os.path.isfile(p):
+        return f"File not found: {p}"
+    needle = query if case_sensitive else query.lower()
+    hits = []
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            for n, line in enumerate(f, 1):
+                if needle in (line if case_sensitive else line.lower()):
+                    hits.append(f"{n}: {line.rstrip()[:300]}")
+                    if len(hits) >= max_matches:
+                        break
+    except Exception as e:
+        return f"Error reading {p}: {e}"
+    return "\n".join(hits) if hits else f"No matches found for: {query}"
+
+
+@tool(description="Size, type and created/modified/accessed times of a file or folder.", category="files")
+def read_metadata(path: str) -> str:
+    import json as _json
+    p = _locate_existing(path)
+    if not os.path.exists(p):
+        return f"Path does not exist: {p}"
+    st = os.stat(p)
+
+    def stamp(t):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    return _json.dumps({"path": p, "type": "directory" if os.path.isdir(p) else "file", "size_bytes": st.st_size,
+                        "created": stamp(st.st_ctime), "modified": stamp(st.st_mtime),
+                        "accessed": stamp(st.st_atime)}, ensure_ascii=False)
+
+
+@tool(description="Create a folder (and any missing parent folders) at a full or workspace-relative path.",
+      category="files", hidden=True, aliases=("create_directory",))
+def make_dir(path: str) -> str:
+    p = _resolve_file_path(path)
+    os.makedirs(p, exist_ok=True)
+    return f"Folder ready: {p}"

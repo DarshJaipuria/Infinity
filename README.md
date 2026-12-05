@@ -2,9 +2,10 @@
 
 A local AI agent for Windows that runs on your own machine using [Ollama](https://ollama.com).
 Infinity can see your screen, control the mouse and keyboard, manage files, research the web,
-write and test code, and compose Gmail drafts, all driven by a local LLM so nothing has to leave your computer.
+write and auto-test code, and compose Gmail drafts, all driven by a local LLM so nothing has to leave your computer.
 
-It comes with a glass-style desktop GUI (PyQt6) and a classic terminal mode.
+It comes with a frameless glass-style desktop GUI (PyQt6), a classic terminal mode, and a unified
+Pydantic-backed tool registry with drop-in plugin support.
 
 ## Video Demo
 
@@ -17,14 +18,16 @@ https://github.com/user-attachments/assets/74f07172-c9f1-4e78-b28c-04bc3f4b26d0
 
 | Skill / tool group | What it does |
 |---|---|
-| **write_code** | Writes a complete program or GUI game, then runs and auto-tests it before handing it back |
-| **file_manager** | Finds, reads, creates, edits, copies, moves, renames and deletes files and folders |
+| **write_code** | Plans, writes, runs and auto-tests complete Python programs or Tkinter GUI games before handing them back |
+| **file_manager** | Finds, reads, creates, edits, patches, copies, moves, renames and deletes files and folders |
 | **gmail_compose** | Opens Gmail in Chrome and drafts an email |
-| **web_research** | Searches the web, reads pages and Wikipedia, and types organised notes into Notepad |
-| **Screen & vision** | Screenshots, OCR (`read_screen_text`, `click_text`), and vision-model screen descriptions |
-| **Mouse & keyboard** | Move, click, drag, scroll, type, hotkeys |
-| **Documents** | Reads PDF, DOCX, CSV, JSON and images |
-| **Memory** | Persistent user facts plus a scratchpad for working notes |
+| **web_research** | Searches the web, reads pages and Wikipedia, checks weather, and types organised notes into Notepad |
+| **Screen & vision** | Screenshots, OCR (`read_screen_text`, `find_text_on_screen`, `click_text`), and vision-model screen descriptions |
+| **Mouse & keyboard** | Move, click, double-click, right-click, drag, scroll, type, hotkeys, and window focus/shortcut search |
+| **Documents** | Reads PDF, DOCX, CSV, JSON, metadata and images |
+| **Coding & notebooks** | Syntax checks, grep search, multi-edit patching, script execution, and Jupyter notebook cell editing |
+| **Plugins & tool registry** | Unified `@tool` registry (`core/tool_registry.py`) that auto-generates schemas from type hints and loads drop-in modules from `plugins/` |
+| **Memory** | Persistent user facts (`data/memory.md`) plus a scratchpad (`data/agent_scratchpad.md`) for working notes |
 | **Workflows** | Save a finished turn as a reusable workflow (`/save_workflow`) |
 
 ## Requirements
@@ -151,11 +154,12 @@ ollama list
 
 ```bat
 python doctor.py
+python test_registry.py
 ```
 
 `doctor.py` shows which Python is running, every package and its version, whether tkinter works, whether your screen
-resolution matches `config.json`, and whether Ollama is reachable with the model pulled. It prints the exact fix for
-anything that is missing.
+resolution matches `config.json`, whether all tool schemas validate, and whether Ollama is reachable with the model
+pulled. `test_registry.py` runs standalone verification checks on the unified tool registry, skills, aliases and plugins.
 
 **9. Run**
 
@@ -230,14 +234,14 @@ git pull
 
 | Group | Packages | Needed for |
 |---|---|---|
-| Model + terminal | `ollama`, `rich` | talking to Ollama, live terminal output |
+| Model + terminal | `ollama`, `rich` | talking to Ollama, terminal formatting |
 | Screen + input | `pyautogui`, `pywin32`, `numpy`, `Pillow`, `opencv-python` | mouse, keyboard, windows, screenshots |
 | OCR | `rapidocr`, `onnxruntime` | `read_screen_text`, `click_text` (models download on first use, so be online once) |
-| GUI | `PyQt6` | the glass GUI (without it Infinity uses `--cli`) |
-| Web | `ddgs`, `requests`, `beautifulsoup4`, `curl_cffi` | `web_research` |
+| GUI | `PyQt6` | the glass GUI (optional; without it Infinity falls back to `--cli`) |
+| Web | `ddgs`, `requests`, `beautifulsoup4`, `curl_cffi` | `web_research`, `web_search`, `read_webpage`, weather |
 | Documents | `pypdf`, `python-docx` | reading PDF and Word files |
 | Code checks | `pyflakes`, `tiktoken` | `write_code` self-checks, token counting |
-| Extra tool sets | `wikipedia-api`, `mss`, `langchain-core`, `langchain-community`, `rank-bm25` | optional tools in `functions/` (each loads only if present) |
+| Tool registry + optional extras | `pydantic`, `wikipedia-api`, `mcp` | auto-generated tool schemas & validation (`pydantic`), Wikipedia search (`wikipedia-api`), optional MCP support (`mcp`) |
 
 ## Configuration
 
@@ -254,14 +258,34 @@ Edit `config.json`:
 | `keep_images` | Screenshots kept in the chat context | `1` |
 | `n_retry` | Retries for failed model calls | `3` |
 | `max_characters` | Max characters returned from a tool | `10000` |
+| `disabled_tools` | *(Optional)* List of tool names or globs (e.g. `["delete_item"]`) to hide from the model | `[]` |
+| `disabled_tool_categories` | *(Optional)* List of tool categories (e.g. `["coding"]`) to disable | `[]` |
 
 Timing and behaviour options (typing speed, delays, headless typing, etc.) live in `config.py`.
-Run `/update` in the app to reload `config.json` without restarting.
+Run `/update` in the app to reload `config.json` (including disabled tools/categories) without restarting.
+
+## Command-line options
+
+```bat
+python main.py                        # start the Glass GUI (default; falls back to CLI)
+python main.py --gui                  # start the Glass GUI explicitly
+python main.py --cli                  # start the classic terminal interface
+python main.py --export-tools [FILE]  # export all generated tool schemas to JSON (default: tools_export.json) and exit
+python main.py --no-mcp               # skip MCP server connections for this run
+```
+
+You can also inspect or validate the tool registry directly:
+
+```bat
+python -m core.tool_registry --list   # list every registered tool grouped by category
+python -m core.tool_registry --check  # validate all tool schemas and check for duplicates/load errors
+```
 
 ## Terminal commands
 
 ```
 /help                  show all commands
+/tokens                display live token usage statistics
 /tools                 list skills and sub-tools
 /memory                view long-term memory
 /scratchpad            view the agent's working notes
@@ -276,26 +300,49 @@ Run `/update` in the app to reload `config.json` without restarting.
 /exit, /bye            quit
 ```
 
+## Adding custom plugins
+
+Drop any Python file (not starting with `_`) into `plugins/` and decorate functions with `@tool`.
+Infinity discovers the module on startup and generates the JSON schema automatically from type hints and docstrings.
+
+See `plugins/_example.py`:
+
+```python
+from core.tool_registry import tool
+
+
+@tool(category="plugins")
+def word_count(text: str) -> str:
+    """Count the words in a piece of text.
+
+    Args:
+        text: the text to count
+    """
+    return str(len(text.split()))
+```
+
+Copy `plugins/_example.py` to `plugins/my_tools.py`, add your functions, and restart Infinity.
+
 ## Project structure
 
 ```
-main.py             entry point (GUI + CLI)
-setup.bat           one-step installer (finds Python, creates .venv, installs, pulls the model)
-run.bat             starts Infinity with the .venv Python
-doctor.py           setup health check (Python, packages, tkinter, screen size, Ollama)
-requirements.txt    all Python dependencies
-config.py           settings and the system prompt
-config.json         runtime settings you are meant to edit
-classes.py          Ollama client wrapper and chat helpers
-utils.py            shared helpers
-core/               agent loop, LLM, history, memory, screen/OCR, desktop input, research, code lab
-skills/             high-level skills (write_code, file_manager, gmail_compose, web_research)
-tools/              sub-tools the skills and agent call (mouse, keyboard, files, web, gmail, eyes)
-functions/          tool-set implementations
-tools_schema/       JSON schemas for each tool set
-ui/                 PyQt6 glass GUI
-workflows/          saved, reusable workflows
-data/Shortcuts.md   keyboard-shortcut reference used for retrieval
+main.py               entry point (Glass GUI + CLI + --export-tools)
+setup.bat             one-step installer (finds Python, creates .venv, installs, pulls the model)
+run.bat               starts Infinity with the .venv Python
+doctor.py             setup health check (Python, packages, tkinter, screen size, tools, Ollama)
+test_registry.py      standalone verification suite for the unified tool registry, skills and plugins
+requirements.txt      all Python dependencies
+config.py             settings, paths and the system prompt
+config.json           runtime settings you are meant to edit
+core/                 agent loop, unified tool_registry, LLM, history, memory, screen/OCR, desktop input,
+                      editor, notepad, research, code_lab, tk_smoke, and refs/ (snake.py, tictactoe.py)
+skills/               high-level skills (write_code, file_manager, gmail_compose, web_research)
+tools/                auto-discovered @tool modules (basic, coding, control, desktop, eyes, files,
+                      gmail, hands, web, legacy_aliases)
+plugins/              drop-in custom @tool modules (_example.py template included)
+ui/                   PyQt6 frameless Glass GUI (glass_gui.py)
+workflows/            saved, reusable workflows and index.json
+data/Shortcuts.md     keyboard-shortcut reference used for shortcut search
 ```
 
 ## Safety
@@ -303,7 +350,7 @@ data/Shortcuts.md   keyboard-shortcut reference used for retrieval
 Infinity controls your real mouse and keyboard and can delete files.
 
 - Press **Esc** to stop a running action.
-- Keep the model and tool permissions in mind before asking it to modify or delete files.
+- Keep the model and tool permissions in mind before asking it to modify or delete files (you can hide specific tools via `disabled_tools` in `config.json`).
 - Generated code is test-run inside the `workspace/` folder.
 
 ## Troubleshooting
@@ -328,8 +375,9 @@ Run `python doctor.py` first. It finds most problems and prints the fix.
 
 ## Privacy
 
-Everything runs locally through Ollama. Chat history, logs, screenshots, memory and generated code are stored on your
-machine and are excluded from git by `.gitignore`.
+Everything runs locally through Ollama. Chat history, logs, screenshots, memory, exported schemas and generated code are
+stored on your machine and are excluded from git by `.gitignore`.
 
+## License
 
-
+MIT License — see [LICENSE](LICENSE) for details.

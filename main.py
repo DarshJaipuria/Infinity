@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import pyautogui
@@ -315,7 +316,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="run the Glass GUI (default)")
     mode.add_argument("--cli", action="store_true", help="run the classic terminal interface")
+    parser.add_argument("--export-tools", nargs="?", const="tools_export.json", metavar="FILE",
+                        help="write every generated tool schema to a JSON file and exit")
+    parser.add_argument("--no-mcp", action="store_true", help="do not connect to MCP servers this run")
     args = parser.parse_args()
+
+    if args.no_mcp:
+        os.environ["INFINITY_NO_MCP"] = "1"
+    if args.export_tools:
+        n = len(tools.registry.export_schemas(args.export_tools))
+        print(f"Wrote {n} tool schemas to {args.export_tools}")
+        return
+    threading.Thread(target=tools.registry.ensure_ready, name="tools-warmup", daemon=True).start()
 
     if not args.cli:
         code = run_gui()

@@ -96,6 +96,14 @@ SCRATCHPAD_FILE = os.path.join(DATA_DIR, "agent_scratchpad.md")
 SHORTCUTS_FILE = os.path.join(DATA_DIR, "Shortcuts.md")
 WORKFLOWS_DIR = os.path.join(BASE_DIR, "workflows")
 LOGS_FILE = os.path.join(DATA_DIR, "logs.log")
+
+# --- Tool registry + MCP (core/tool_registry.py, core/mcp_client.py) ---------
+MCP_CONFIG_PATH = os.path.join(BASE_DIR, "mcp_servers.json")   # MCP servers to connect to
+PLUGINS_DIR = os.path.join(BASE_DIR, "plugins")                # drop-in tool modules (optional)
+# Hide tools from the model: names, globs ("mcp_*") or categories ("coding", "notebook", ...).
+# Set them in config.json as "disabled_tools": [...] and "disabled_tool_categories": [...]
+DISABLED_TOOLS = list(_json_cfg.get("disabled_tools", []))
+DISABLED_TOOL_CATEGORIES = list(_json_cfg.get("disabled_tool_categories", []))
 MAX_HISTORY_MESSAGES = 10
 
 # Base System Prompt
@@ -136,6 +144,7 @@ def update_from_json():
     """Reload settings from config.json dynamically."""
     global MODEL, OLLAMA_HOST, NUM_CTX, CTX_TOKEN, BUFFER_TOKEN
     global N_RETRY, MAX_CHARACTERS, KEEP_IMAGES, RES_X, RES_Y, PRIMARY_MONITOR
+    global DISABLED_TOOLS, DISABLED_TOOL_CATEGORIES
     if os.path.isfile(CONFIG_JSON_PATH):
         try:
             with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as f:
@@ -152,5 +161,15 @@ def update_from_json():
             RES_X = int(res.get("x", RES_X))
             RES_Y = int(res.get("y", RES_Y))
             PRIMARY_MONITOR = int(cfg.get("primary_monitor", PRIMARY_MONITOR))
+            DISABLED_TOOLS = list(cfg.get("disabled_tools", []))
+            DISABLED_TOOL_CATEGORIES = list(cfg.get("disabled_tool_categories", []))
+            import sys
+            if "core.tool_registry" in sys.modules:
+                reg = sys.modules["core.tool_registry"].registry
+                reg.enable("*")
+                reg.apply_config({
+                    "disabled_tools": DISABLED_TOOLS,
+                    "disabled_categories": DISABLED_TOOL_CATEGORIES,
+                })
         except Exception:
             pass

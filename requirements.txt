@@ -41,9 +41,9 @@ python-docx>=1.1,<2       # read_docx
 pyflakes>=3,<5            # finds undefined names in generated code
 tiktoken>=0.7,<1          # token counting for chat history (falls back to an estimate)
 
-# --- Extra tool sets in functions\ (optional; each one loads only if present) --
+# --- Extra tools (optional; each one loads only if present) ----------------
 wikipedia-api>=0.7,<1     # wiki_search
-mss>=9,<11                # fast screenshots for the desktop tool set
-langchain-core>=0.3,<2    # shortcut search (BM25) for the desktop tool set
-langchain-community>=0.3,<1
-rank-bm25>=0.2.2,<1       # needed by langchain's BM25Retriever
+
+# --- Tool registry + MCP client (free / open source) ---
+pydantic>=2.5,<3          # schema generation + argument validation (already pulled in by ollama)
+mcp>=1.30,<3              # official MCP Python SDK (tested with 1.30.0 and 2.3.0); Python >= 3.10

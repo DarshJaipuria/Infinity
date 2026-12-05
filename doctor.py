@@ -37,10 +37,8 @@ PACKAGES = [
     ("pyflakes", "pyflakes", "checks generated code", False),
     ("tiktoken", "tiktoken", "token counting", False),
     ("wikipediaapi", "wikipedia-api", "extra Wikipedia tool", False),
-    ("mss", "mss", "fast screenshots (desktop tool set)", False),
-    ("langchain_core", "langchain-core", "shortcut search (desktop tool set)", False),
-    ("langchain_community", "langchain-community", "shortcut search (desktop tool set)", False),
-    ("rank_bm25", "rank-bm25", "shortcut search (desktop tool set)", False),
+    ("pydantic", "pydantic", "tool schemas and argument checks", True),
+    ("mcp", "mcp", "MCP servers (optional - local tools work without it)", False),
 ]
 
 
@@ -139,6 +137,44 @@ def check_ollama(cfg):
     return 1
 
 
+def check_tools():
+    """Load the tool registry (without starting MCP servers) and report problems."""
+    os.environ["INFINITY_NO_MCP"] = "1"
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        import tools
+        reg = tools.registry
+        bad = reg.validate_all()
+    except Exception as e:      # noqa: BLE001
+        line(BAD, f"tools           could not load: {type(e).__name__}: {str(e)[:90]}")
+        return 1
+    problems = 0
+    line(OK, f"tools           {len(reg.names())} tools in {len(reg.categories())} categories")
+    for name, probs in bad.items():
+        line(BAD, f"tool {name}: {'; '.join(probs)[:100]}")
+        problems += 1
+    for name, kept, rejected in reg.duplicates:
+        line(BAD, f"duplicate tool name '{name}' ({rejected} ignored, {kept} kept)")
+        problems += 1
+    for module, err in reg.load_errors.items():
+        line(WARN, f"{module} did not load: {err[:100]}")
+    try:
+        from core import mcp_client
+        cfgs, _ = mcp_client.load_config()
+        on = [c.name for c in cfgs if c.enabled]
+        if not mcp_client.MCP_AVAILABLE and on:
+            line(WARN, f"mcp             servers enabled ({', '.join(on)}) but the 'mcp' package is missing")
+        else:
+            line(OK, f"mcp             {len(on)} server(s) enabled in mcp_servers.json" if on
+                 else "mcp             no servers enabled (mcp_servers.json) - fine")
+    except ImportError:
+        line(OK, "mcp             archived (not active)")
+    except Exception as e:      # noqa: BLE001
+        line(WARN, f"mcp             config not readable: {str(e)[:80]}")
+    return problems
+
+
 def main():
     if "--print-model" in sys.argv:             # used by setup.bat
         try:
@@ -157,6 +193,7 @@ def main():
     print()
     cfg, p = check_config()
     problems += p
+    problems += check_tools()
     problems += check_ollama(cfg)
     print()
     if missing_required or missing_optional:

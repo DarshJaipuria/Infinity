@@ -32,43 +32,8 @@ def _clean_content(text: str) -> str:
 
 
 def _filter_args(name: str, args: dict) -> dict:
-    if not isinstance(args, dict):
-        return {}
-    entry = tools.TOOLS.get(name)
-    if not entry:
-        return args
-    func = entry.get("func")
-    if not func:
-        return args
-    try:
-        sig = inspect.signature(func)
-        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-            return args
-        allowed = set(sig.parameters.keys())
-        mapped = dict(args)
-        if "dest_folder" in allowed and "dest_folder" not in mapped:
-            for alias in ("destination", "dest", "target", "to", "new_path"):
-                if alias in mapped:
-                    mapped["dest_folder"] = mapped.pop(alias)
-                    break
-        if "source" in allowed and "source" not in mapped:
-            for alias in ("src", "path", "file", "from_path"):
-                if alias in mapped:
-                    mapped["source"] = mapped.pop(alias)
-                    break
-        if "path" in allowed and "path" not in mapped:
-            for alias in ("source", "src", "file", "old_name", "old_path", "folder", "directory"):
-                if alias in mapped:
-                    mapped["path"] = mapped.pop(alias)
-                    break
-        if "new_name" in allowed and "new_name" not in mapped:
-            for alias in ("target", "dest", "destination", "to", "new_path", "name"):
-                if alias in mapped:
-                    mapped["new_name"] = mapped.pop(alias)
-                    break
-        return {k: v for k, v in mapped.items() if k in allowed}
-    except Exception:
-        return args
+    """Argument aliases / camelCase / unknown keys are handled by the tool registry."""
+    return tools.normalize_args(name, args)
 
 
 class Agent:
@@ -182,6 +147,7 @@ class Agent:
             "get_time",
         ])
         schemas.extend(control_schemas)
+        schemas.extend(tools.get_schemas(categories=["mcp", "plugins"]))   # MCP servers + drop-in plugins
 
         tool_outputs = []
         nudged_no_tool = False

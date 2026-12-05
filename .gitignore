@@ -8,12 +8,13 @@ dist/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
 # Virtual environments
 venv/
 .venv/
-.venv-py312/
-.venv-py315/
+.venv*/
 env/
 ENV/
 
@@ -21,6 +22,7 @@ ENV/
 .vscode/
 .idea/
 *.swp
+*.swo
 
 # OS junk
 .DS_Store
@@ -42,6 +44,10 @@ workspace/
 data/history.json
 data/logs.log
 *.log
+# exported tool schemas (python main.py --export-tools)
+tools_export.json
+# optional local MCP server overrides
+mcp_servers.local.json
 
 # Personal state the agent writes while running (created automatically if missing)
 data/memory.md

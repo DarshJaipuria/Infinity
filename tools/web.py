@@ -295,3 +295,26 @@ def research_topic(topic, folder="", filename="", words=0, save=True):
     _back_to_terminal()
     where = f" Saved to {result['path']}." if result["path"] else ""
     return f"Researched '{topic}' using {len(result['sources'])} sources.{where}"
+
+# =====================================================================
+#  Ported from functions/web_search_tools.py
+#  (fetch_url_content is now an alias of read_webpage - see legacy_aliases.py)
+# =====================================================================
+@tool(description="Search Wikipedia for a page title and return its summary plus the start of the article.",
+      category="web")
+def wiki_search(query: str, max_chars: int = 4000) -> str:
+    try:
+        import wikipediaapi
+    except ImportError:
+        return "Error: the 'wikipedia-api' package is not installed (pip install wikipedia-api)."
+    agent = getattr(config, "WIKI_USER_AGENT", "Infinity-agent (local desktop assistant)")
+    wiki = wikipediaapi.Wikipedia(user_agent=agent, language="en", extract_format=wikipediaapi.ExtractFormat.WIKI)
+    try:
+        page = wiki.page(query)
+        if not page.exists():
+            return f"No Wikipedia page found for query: '{query}'. Try another keyword."
+        summary = page.summary[:2000] + ("..." if len(page.summary) > 2000 else "")
+        text = page.text[:max_chars] + ("..." if len(page.text) > max_chars else "")
+        return f"# {page.title}\n## Summary: {summary}\n## Full_content: {text}\n\nURL: {page.fullurl}"
+    except Exception as e:
+        return f"An error occurred while searching: {e}"
