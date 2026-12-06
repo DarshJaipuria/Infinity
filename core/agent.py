@@ -1,25 +1,27 @@
-import inspect
 import json
 import re
 import config
 from core import memory
 from core.history import ChatHistoryManager
-from core.llm import LLM
+from core.llm import LLM, message_to_dict
 from core.skill import run_skill
+from core.tool_router import select_schemas
 from core.tokenizer import count_tokens
 import skills
 import tools
 
 _ACTION_CLAIM_RE = re.compile(
     r"(✔|copied\s+file|renamed\s*:|created\s+file|created\s+folder|deleted\s+|"
-    r"copy\s+and\s+rename\s+completed|screenshot\s+saved|updated\s+content)",
+    r"copy\s+and\s+rename\s+completed|screenshot\s+saved|updated\s+content|"
+    r"clicked\s+|focused\s+window|snapped\s+|terminated\s+process|copied\s+to\s+clipboard|reminder\s+(?:is\s+)?set|folder\s+watcher\s+active|scheduled\s+task|now\s+set\s+up\s+to\s+automatically|now\s+watching\s+)",
     re.IGNORECASE,
 )
 
 _ACTION_REQUEST_RE = re.compile(
     r"\b(copy|rename|move|delete|remove|create|write|patch|find|solve|screenshot|screen\s*shot|"
     r"mouse\s+cursor|mouse\s+position|cursor\s+position|pointer\s+position|"
-    r"coordinates\s+of\s+my\s+mouse)\b",
+    r"coordinates\s+of\s+my\s+mouse|click\s+on|inspect\s+ui|list\s+windows|focus\s+window|"
+    r"run\s+powershell|git\s+status|git\s+diff|git\s+log|clipboard|list\s+processes|kill\s+process|snap\s+|remind\s+me|watch\s+\S+|auto[- ]?organi[sz]e|auto[- ]?summari[sz]e|schedule\s+(?:a\s+)?task)\b",
     re.IGNORECASE,
 )
 
@@ -45,6 +47,7 @@ class Agent:
             max_messages=max_history,
         )
         self.active_toolset = None
+        self._last_route_groups: list[str] = []
         self._load_context()
 
     def _get_system_prompt(self) -> str:
@@ -88,6 +91,7 @@ class Agent:
 
     def reset(self):
         self.history.clear(new_session=True)
+        self._last_route_groups = []
         self.messages = [{"role": "system", "content": self._get_system_prompt()}]
 
     def get_token_stats(self) -> str:
@@ -96,11 +100,26 @@ class Agent:
         pct = (count / ctx * 100) if ctx else 0
         return f"Tokens: {count}/{ctx} ({pct:.1f}%)"
 
+    def _chat_step(self, messages, active_schemas):
+        """Execute one LLM step using true token streaming when enabled."""
+        streamed = {"any": False}
+
+        def _on_tok(piece: str):
+            streamed["any"] = True
+            self.on_event("token", piece)
+
+        response = self.llm.chat_stream(
+            messages,
+            tools=active_schemas or None,
+            on_token=_on_tok,
+        )
+        return response, streamed["any"]
+
     def run(self, user_text):
         self.messages.append({"role": "user", "content": user_text})
 
-        # Assemble top-level tool schemas: skills + direct tools (including PDF, DOCX, CSV, JSON, Image readers)
-        schemas = list(skills.get_schemas())
+        # Full direct tool & skill pools (pruned dynamically per turn by core/tool_router.py)
+        skill_schemas = list(skills.get_schemas())
         control_schemas = tools.get_schemas([
             "update_system_memory",
             "update_scratchpad",
@@ -122,6 +141,26 @@ class Agent:
             "move_item",
             "rename_item",
             "delete_item",
+            "list_windows",
+            "focus_window",
+            "inspect_ui",
+            "click_ui",
+            "type_ui",
+            "read_ui_text",
+            "search_shortcut",
+            "run_powershell",
+            "git_command",
+            "get_clipboard",
+            "set_clipboard",
+            "list_processes",
+            "kill_process",
+            "snap_window",
+            "set_reminder",
+            "schedule_task",
+            "watch_folder",
+            "list_automations",
+            "delete_automation",
+            "toggle_automation",
             "get_mouse_position",
             "get_screen_size",
             "take_screenshot",
@@ -146,44 +185,63 @@ class Agent:
             "wiki_summary",
             "get_time",
         ])
-        schemas.extend(control_schemas)
-        schemas.extend(tools.get_schemas(categories=["mcp", "plugins"]))   # MCP servers + drop-in plugins
+        plugin_schemas = tools.get_schemas(categories=["mcp", "plugins"])
+        all_schemas = skill_schemas + control_schemas + plugin_schemas
+
+        use_pruning = bool(getattr(config, "TOOL_PRUNING", True))
+        if use_pruning:
+            schemas, route_groups = select_schemas(
+                user_text,
+                skill_schemas=skill_schemas,
+                tool_schemas=control_schemas,
+                plugin_schemas=plugin_schemas,
+                prev_groups=self._last_route_groups,
+                force_all=False,
+            )
+            if route_groups:
+                self._last_route_groups = list(route_groups)
+            self.on_event(
+                "route",
+                f"{len(schemas)}/{len(all_schemas)} tools ({', '.join(route_groups) if route_groups else 'chat'})",
+            )
+        else:
+            schemas = all_schemas
+            route_groups = ["all"]
 
         tool_outputs = []
         nudged_no_tool = False
 
         for step in range(1, config.MAX_STEPS + 1):
-            response = self.llm.chat(
-                self._context_messages(),
-                tools=schemas,
-            )
+            response, streamed_any = self._chat_step(self._context_messages(), schemas)
             msg = response.message
-            self.messages.append(msg)
+            self.messages.append(message_to_dict(msg))
 
-            # No tool requested -> check for hallucinated actions or empty output
             if not msg.tool_calls:
                 content = _clean_content(getattr(msg, "content", "") or "")
 
-                # Guard against hallucinated file/system actions when zero tools were called
                 if not tool_outputs and not nudged_no_tool and (
                     _ACTION_CLAIM_RE.search(content) or _ACTION_REQUEST_RE.search(user_text)
                 ):
                     nudged_no_tool = True
+                    if streamed_any:
+                        self.on_event("stream_reset", "")
                     self.messages.pop()
+                    if not schemas:
+                        schemas = all_schemas
                     self.messages.append({
                         "role": "system",
                         "content": (
                             "You did NOT call any tool yet. Do NOT claim an action was completed "
-                            "or guess file contents without reading the file first. Call the appropriate tool "
-                            "(e.g. find_item, list_folder, read_file, read_pdf, read_docx, copy_item, rename_item, "
-                            "take_screenshot, get_mouse_position) now."
+                            "or guess file/window contents without calling the tool first. Call the appropriate tool "
+                            "(e.g. watch_folder, set_reminder, schedule_task, find_item, list_folder, read_file, inspect_ui, click_ui, "
+                            "list_windows, copy_item, rename_item, take_screenshot) now."
                         ),
                     })
                     continue
 
                 if not content and tool_outputs:
                     try:
-                        synth = self.llm.chat(
+                        synth, _ = self._chat_step(
                             self._context_messages() + [{
                                 "role": "user",
                                 "content": (
@@ -192,7 +250,7 @@ class Agent:
                                     f"answer for every question): {user_text}"
                                 ),
                             }],
-                            tools=None,
+                            None,
                         )
                         content = _clean_content(getattr(synth.message, "content", "") or "")
                     except Exception:
@@ -202,12 +260,15 @@ class Agent:
 
                 if not content:
                     try:
-                        retry = self.llm.chat(self._context_messages(), tools=None)
+                        retry, _ = self._chat_step(self._context_messages(), None)
                         content = _clean_content(getattr(retry.message, "content", "") or "")
                     except Exception:
                         content = ""
 
                 return self._finalize_turn(user_text, content or "Task completed.")
+
+            if streamed_any:
+                self.on_event("stream_reset", "")
 
             direct_return_candidate = None
             for call in msg.tool_calls:
@@ -219,7 +280,6 @@ class Agent:
                     except Exception:
                         args = {}
 
-                # 1. Check if it's a registered skill
                 skill = skills.SKILLS.get(name)
                 if skill is not None:
                     request = args.get("request", user_text)
@@ -240,7 +300,6 @@ class Agent:
                             direct_return_candidate = result
                     continue
 
-                # 2. Check if it's a sub-tool or control tool
                 filtered_args = _filter_args(name, args)
                 self.on_event("tool_call", f"⚙ {name}({filtered_args})")
                 result = tools.run_tool(name, filtered_args)
@@ -256,7 +315,7 @@ class Agent:
 
         if tool_outputs:
             try:
-                final_resp = self.llm.chat(
+                final_resp, _ = self._chat_step(
                     self._context_messages() + [{
                         "role": "user",
                         "content": (
@@ -264,7 +323,7 @@ class Agent:
                             f"of the user's request in full detail: {user_text}"
                         ),
                     }],
-                    tools=None,
+                    None,
                 )
                 final_text = _clean_content(getattr(final_resp.message, "content", "") or "")
                 if final_text:

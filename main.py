@@ -21,7 +21,27 @@ except Exception:
     desktop = None
 
 
+_cli_stream = {"started": False}
+
+
 def show_event(kind, data):
+    if kind == "token":
+        if not _cli_stream["started"]:
+            print("\nInfinity: ", end="", flush=True)
+            _cli_stream["started"] = True
+        print(data, end="", flush=True)
+        return
+    if kind == "stream_reset":
+        if _cli_stream["started"]:
+            print()
+            _cli_stream["started"] = False
+        return
+    if kind == "route":
+        print(f"   ⚡ {data}")
+        return
+    if _cli_stream["started"]:
+        print()
+        _cli_stream["started"] = False
     if kind in ("skill_start", "skill_end"):
         print(f"\n{data}")
     else:
@@ -168,6 +188,7 @@ def handle_command(user, agent, gui=False):
   /memory                - View user facts & long-term memory
   /scratchpad            - View active agent scratchpad / checklist
   /tools                 - List all available main skills and tools
+  /automations           - List active reminders, scheduled tasks & folder watchers
   /reset or /clear       - Reset conversation context and start fresh
   /update                - Reload runtime configuration from config.json
   /save_workflow <name>  - Save current turn workflow to workflows/
@@ -204,6 +225,9 @@ def handle_command(user, agent, gui=False):
     if cmd == "/tools":
         print("Main skills:", ", ".join(skills.SKILLS))
         print("Sub-tools:  ", ", ".join(tools.TOOLS), "\n")
+        return True
+    if cmd == "/automations":
+        print(tools.run_tool("list_automations", {}) + "\n")
         return True
     if cmd == "/pos":
         countdown("Hover over the spot you want (4 seconds)...")
@@ -263,6 +287,15 @@ def run_cli():
     agent = Agent(on_event=show_event)
     if desktop:
         desktop.remember_terminal()
+    try:
+        from core.scheduler import get_scheduler
+        sch = get_scheduler()
+        sch.set_callbacks(
+            on_notify=lambda a: print(f"\n[🔔 {a.get('title', 'Alert')}] {a.get('body', '')}\nYou: ", end="", flush=True),
+        )
+        sch.start()
+    except Exception:
+        sch = None
     print("=" * 60)
     print("Infinity Unified Agent (Ollama + Toolsets)")
     print("Type /help for commands, /exit to quit.")
@@ -286,8 +319,15 @@ def run_cli():
         if result:
             continue
 
+        _cli_stream["started"] = False
         answer = agent.run(user)
-        print(f"\nInfinity: {answer}\n")
+        if _cli_stream["started"]:
+            print("\n")
+            _cli_stream["started"] = False
+        else:
+            print(f"\nInfinity: {answer}\n")
+    if sch is not None:
+        sch.stop()
 
 
 def run_gui():

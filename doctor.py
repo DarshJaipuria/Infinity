@@ -22,6 +22,7 @@ PACKAGES = [
     ("rich", "rich", "terminal output", True),
     ("pyautogui", "pyautogui", "mouse and keyboard", True),
     ("win32gui", "pywin32", "window handling (Windows only)", True),
+    ("pywinauto", "pywinauto", "Windows UI Automation (Chrome/VS Code/Spotify)", False),
     ("numpy", "numpy", "image maths", True),
     ("PIL", "Pillow", "screenshots", True),
     ("cv2", "opencv-python", "canvas and color detection", True),
@@ -38,7 +39,6 @@ PACKAGES = [
     ("tiktoken", "tiktoken", "token counting", False),
     ("wikipediaapi", "wikipedia-api", "extra Wikipedia tool", False),
     ("pydantic", "pydantic", "tool schemas and argument checks", True),
-    ("mcp", "mcp", "MCP servers (optional - local tools work without it)", False),
 ]
 
 
@@ -73,7 +73,7 @@ def check_python():
 def check_packages():
     missing_required, missing_optional = [], []
     for module, pip_name, purpose, required in PACKAGES:
-        if module == "win32gui" and os.name != "nt":
+        if module in ("win32gui", "pywinauto") and os.name != "nt":
             continue
         try:
             if module == "PyQt6.QtWidgets":
@@ -169,7 +169,7 @@ def check_tools():
             line(OK, f"mcp             {len(on)} server(s) enabled in mcp_servers.json" if on
                  else "mcp             no servers enabled (mcp_servers.json) - fine")
     except ImportError:
-        line(OK, "mcp             archived (not active)")
+        pass
     except Exception as e:      # noqa: BLE001
         line(WARN, f"mcp             config not readable: {str(e)[:80]}")
     return problems

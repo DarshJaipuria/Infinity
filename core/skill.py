@@ -12,6 +12,7 @@ except Exception:
 SCREEN_TOOLS = {
     "mouse_move", "click", "double_click", "right_click", "drag_path",
     "scroll", "type_text", "press_key", "hotkey", "click_text",
+    "click_ui", "type_ui", "focus_window",
 }
 
 SKILL_RULES = """You are carrying out a task using the tools provided.

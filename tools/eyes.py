@@ -1,5 +1,3 @@
-from email.mime import text
-
 from core import screen
 from core import desktop
 from core.llm import LLM
@@ -67,7 +65,6 @@ def find_text_on_screen(text):
 def click_text(text, index=1):
     if str(text).strip().lower().startswith("send"):
         return "Blocked: Infinity never clicks Send. The user sends emails themselves."
-    _, path = screen.capture()
     _, path = screen.capture()
     matches = screen.find_text(str(text), path)
     if not matches:

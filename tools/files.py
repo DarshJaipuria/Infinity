@@ -712,11 +712,32 @@ def delete_item(path):
         raise ValueError(f"Not found: {src}")
     _check_protected(src, "the item")
     _check_project(src)
+    path_dec = safety.check_path_write(src, action="delete")
+    if path_dec.tier == safety.TIER_BLOCK:
+        return f"Blocked by safety policy: {path_dec.reason}"
 
     kind = "folder" if os.path.isdir(src) else "file"
-    if not control.confirm_action(
-        f"Infinity wants to DELETE the {kind}:\n   {src}\n   (it goes to the Recycle Bin)\n   Allow?"
-    ):
+    extra = ""
+    if os.path.isdir(src):
+        try:
+            count = len(os.listdir(src))
+            extra = f"Folder containing {count} top-level item(s)"
+        except Exception:
+            extra = "Folder"
+    else:
+        try:
+            sz = os.path.getsize(src)
+            extra = f"File ({sz:,} bytes)"
+        except Exception:
+            extra = "File"
+
+    if not control.confirm_action({
+        "title": f"Delete {kind.title()}",
+        "reason": "Deleting moves this item to the Recycle Bin (or removes it permanently in workspace/).",
+        "details": extra,
+        "preview": src,
+        "risk": "high",
+    }):
         return "Cancelled: the user did not confirm. Nothing was deleted."
 
     if _is_under(src, config.WORKSPACE_DIR) or not desktop:
@@ -802,6 +823,9 @@ def _resolve_file_path(path):
 )
 def create_file(path, content=""):
     p = _resolve_file_path(path)
+    path_dec = safety.check_path_write(p, action="write file")
+    if path_dec.tier == safety.TIER_BLOCK:
+        return f"Blocked by safety policy: {path_dec.reason}"
     os.makedirs(os.path.dirname(p), exist_ok=True)
     STATE["last_dir"] = os.path.dirname(p)
     with open(p, "w", encoding="utf-8") as f:
@@ -870,6 +894,9 @@ def patch_file(path, old_text, new_text):
     p = _locate_existing(path)
     if not os.path.exists(p):
         return f"File not found: {p}"
+    path_dec = safety.check_path_write(p, action="patch file")
+    if path_dec.tier == safety.TIER_BLOCK:
+        return f"Blocked by safety policy: {path_dec.reason}"
     try:
         with open(p, "r", encoding="utf-8") as f:
             content = f.read()

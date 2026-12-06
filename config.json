@@ -10,5 +10,7 @@
     },
     "keep_images": 1,
     "n_retry": 3,
-    "max_characters": 10000
+    "max_characters": 10000,
+    "streaming": true,
+    "tool_pruning": true
 }

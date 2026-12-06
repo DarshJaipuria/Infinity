@@ -1,49 +1,49 @@
 # =============================================================================
 #  Infinity - Python dependencies
 # =============================================================================
-#  Platform : Windows 10 / 11
-#  Python   : 3.11, 3.12 or 3.13 (3.12 recommended). Not 3.10 or older, not 3.14+ yet.
+#  Platform : Windows 10 / 11 (64-bit)
+#  Python   : 3.11, 3.12, or 3.13 (3.12 recommended). Not 3.10 or 3.14+.
 #
 #  Install  : python -m pip install -r requirements.txt
-#             (always through "python -m pip" so the packages go to the SAME Python
-#              that runs Infinity - this matters when several Pythons are installed)
+#             (use "python -m pip" so packages go into the SAME Python
+#              that runs Infinity)
 # =============================================================================
 
-# --- Model connection and terminal UI (required) ----------------------------
+# --- Model connection and terminal UI (required) -----------------------------
 ollama>=0.5,<1            # talks to the local Ollama server
 rich>=13.7,<16            # live streaming output in the terminal
 
-# --- Mouse, keyboard, screen (required) --------------------------------------
+# --- Tool registry and argument validation (required) ------------------------
+pydantic>=2.5,<3          # auto-generated tool schemas + argument validation
+
+# --- Mouse, keyboard, screen & Windows UI Automation (required) --------------
 pyautogui>=0.9.54,<1      # mouse + keyboard control
-pywin32>=306; sys_platform == "win32"   # window handling (win32gui / win32con)
-numpy>=1.26,<3            # image maths for screenshots
+pywin32>=306; sys_platform == "win32"      # window handling (win32gui / win32con)
+pywinauto>=0.6.9,<1; sys_platform == "win32"  # Windows UI Automation (Chrome, VS Code, Spotify, etc.)
+numpy>=1.26,<3            # image math for screenshots
 Pillow>=10.4,<14          # screenshots and image handling
 opencv-python>=4.8,<5     # canvas / swatch detection, annotated screenshots
 
-# --- Screen reading: OCR (required for click_text, read_screen_text) ----------
-rapidocr>=3.0,<4          # OCR engine (downloads its small models on first use)
+# --- Screen reading: OCR fallback (required for click_text, read_screen_text) -
+rapidocr>=3.0,<4          # OCR engine (downloads small models on first use)
 onnxruntime>=1.18,<2      # runs the OCR models
 
-# --- Desktop GUI (optional: without it Infinity falls back to --cli) ----------
-PyQt6>=6.6,<7             # the glass GUI
+# --- Desktop GUI (optional: without it Infinity falls back to --cli) ---------
+PyQt6>=6.6,<7             # the glass GUI & Dynamic Edge Dock
 
 # --- Web research (web_research skill) ---------------------------------------
 ddgs>=9,<10               # DuckDuckGo search
 requests>=2.31,<3         # HTTP, Wikipedia, weather
 beautifulsoup4>=4.12,<5   # clean text from web pages
-curl_cffi>=0.7,<1         # makes page downloads look like a normal browser
+curl_cffi>=0.7,<1         # browser-like page fetching
 
 # --- Reading documents (PDF, DOCX) -------------------------------------------
 pypdf>=4,<8               # read_pdf
 python-docx>=1.1,<2       # read_docx
 
-# --- Code writing: automatic checks (optional but recommended) ----------------
+# --- Code writing & token counting (optional, recommended) -------------------
 pyflakes>=3,<5            # finds undefined names in generated code
-tiktoken>=0.7,<1          # token counting for chat history (falls back to an estimate)
+tiktoken>=0.7,<1          # token counting for chat history (falls back to estimate)
 
-# --- Extra tools (optional; each one loads only if present) ----------------
+# --- Extra tools (optional; loads only if installed) -------------------------
 wikipedia-api>=0.7,<1     # wiki_search
-
-# --- Tool registry + MCP client (free / open source) ---
-pydantic>=2.5,<3          # schema generation + argument validation (already pulled in by ollama)
-mcp>=1.30,<3              # official MCP Python SDK (tested with 1.30.0 and 2.3.0); Python >= 3.10

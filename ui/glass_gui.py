@@ -7,6 +7,7 @@ Public API (used by main.py):
 """
 import ctypes
 import html
+import json
 import math
 import os
 import queue
@@ -43,13 +44,13 @@ class GlassUnavailable(RuntimeError):
 
 
 try:
-    from PyQt6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer,
+    from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QTimer,
                               QVariantAnimation, pyqtSignal)
-    from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
+    from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QLinearGradient, QPainter,
                              QPainterPath, QPen, QRadialGradient)
     from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
                                  QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-                                 QSizeGrip, QSizePolicy, QVBoxLayout, QWidget)
+                                 QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
     _QT_ERROR = None
 except Exception as _e:  # PyQt6 missing or broken
     _QT_ERROR = _e
@@ -122,6 +123,15 @@ FINAL_H_RATIO = 0.680
 
 class AgentStopped(BaseException):
     """Injected into the worker thread by Stop. BaseException so tools' `except Exception` can't swallow it."""
+
+
+_AUTOMATION_TOOLS = {
+    "mouse_move", "click", "double_click", "right_click", "drag_path",
+    "scroll", "type_text", "press_key", "hotkey", "click_text",
+    "take_screenshot", "describe_screen", "read_screen_text",
+    "find_text_on_screen", "verify_screen", "gmail_compose",
+    "compose_email", "focus_window", "click_ui", "type_ui", "snap_window",
+}
 
 
 def available():
@@ -729,6 +739,11 @@ class ChromeButton(QPushButton):
     def __init__(self, kind, parent=None):
         super().__init__("", parent)
         self._kind = kind
+        self._active = False
+
+    def set_active(self, on: bool):
+        self._active = bool(on)
+        self.update()
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -736,15 +751,37 @@ class ChromeButton(QPushButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = QRectF(self.rect()).center()
         k = min(self.width(), self.height()) * 0.21
-        col = QColor("#ffffff") if self.underMouse() else (
-            QColor("#fda4af") if self._kind == "close" else QColor("#cbd5e1")
-        )
-        p.setPen(QPen(col, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        if self._active:
+            col = QColor("#67e8f9")
+        elif self.underMouse():
+            col = QColor("#ffffff")
+        elif self._kind == "close":
+            col = QColor("#fda4af")
+        else:
+            col = QColor("#cbd5e1")
+        p.setPen(QPen(col, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         if self._kind == "close":
             p.drawLine(QPointF(c.x() - k, c.y() - k), QPointF(c.x() + k, c.y() + k))
             p.drawLine(QPointF(c.x() - k, c.y() + k), QPointF(c.x() + k, c.y() - k))
         elif self._kind == "min":
             p.drawLine(QPointF(c.x() - k, c.y() + k * 0.35), QPointF(c.x() + k, c.y() + k * 0.35))
+        elif self._kind == "settings":
+            r_in = k * 0.62
+            r_out = k * 1.15
+            p.drawEllipse(c, r_in, r_in)
+            for i in range(6):
+                a = i * (math.pi / 3.0)
+                p.drawLine(
+                    QPointF(c.x() + math.cos(a) * r_in, c.y() + math.sin(a) * r_in),
+                    QPointF(c.x() + math.cos(a) * r_out, c.y() + math.sin(a) * r_out),
+                )
+        elif self._kind == "pin":
+            # Vertical tack/pin silhouette
+            p.drawLine(QPointF(c.x() - k * 0.65, c.y() - k * 0.75), QPointF(c.x() + k * 0.65, c.y() - k * 0.75))
+            p.drawLine(QPointF(c.x() - k * 0.4, c.y() - k * 0.75), QPointF(c.x() - k * 0.7, c.y() + k * 0.15))
+            p.drawLine(QPointF(c.x() + k * 0.4, c.y() - k * 0.75), QPointF(c.x() + k * 0.7, c.y() + k * 0.15))
+            p.drawLine(QPointF(c.x() - k * 0.85, c.y() + k * 0.15), QPointF(c.x() + k * 0.85, c.y() + k * 0.15))
+            p.drawLine(QPointF(c.x(), c.y() + k * 0.15), QPointF(c.x(), c.y() + k * 1.05))
 
 
 class StatusBubble(QLabel):
@@ -1049,6 +1086,155 @@ class BubbleRow(QWidget):
             )
 
 
+class ApprovalCard(QWidget):
+    """Inline glassmorphic Approve / Deny preview card rendered directly inside ChatArea."""
+
+    decided = pyqtSignal(bool)
+
+    def __init__(self, payload: dict, scale: float = 1.0, parent=None):
+        super().__init__(parent)
+        self._payload = dict(payload or {})
+        self._scale = scale
+        self._resolved = False
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(0)
+
+        self._card = QFrame(self)
+        self._card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        outer.addWidget(self._card)
+
+        cl = QVBoxLayout(self._card)
+        cl.setContentsMargins(13, 10, 13, 11)
+        cl.setSpacing(7)
+
+        risk = str(self._payload.get("risk", "medium")).lower()
+        accent = "#fb7185" if risk == "high" else "#fbbf24"
+        badge_bg = "rgba(225,29,72,155)" if risk == "high" else "rgba(217,119,6,155)"
+        badge_txt = "⚠ HIGH RISK · APPROVAL REQUIRED" if risk == "high" else "⚠ APPROVAL REQUIRED"
+
+        # Header row: badge + title
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self._badge = QLabel(badge_txt)
+        self._badge.setStyleSheet(
+            f"background:{badge_bg}; color:#ffffff; border:1px solid {accent}; "
+            "border-radius:7px; padding:2px 8px; font-size:7.8pt; font-weight:700; letter-spacing:0.6px;"
+        )
+        title_str = str(self._payload.get("title") or "Confirm Action")
+        self._title = QLabel(title_str)
+        self._title.setWordWrap(True)
+        self._title.setStyleSheet("color:#ffffff; font-size:10.5pt; font-weight:700; background:transparent;")
+        hdr.addWidget(self._badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(self._title, 1, Qt.AlignmentFlag.AlignVCenter)
+        cl.addLayout(hdr)
+
+        # Reason / details text
+        reason = str(self._payload.get("reason") or "").strip()
+        details = str(self._payload.get("details") or "").strip()
+        meta_lines = [ln for ln in (reason, details) if ln]
+        self._meta = QLabel("\n".join(meta_lines))
+        self._meta.setWordWrap(True)
+        self._meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._meta.setStyleSheet("color:#cbd5e1; font-size:8.8pt; background:transparent;")
+        if meta_lines:
+            cl.addWidget(self._meta)
+        else:
+            self._meta.hide()
+
+        # Monospace command / target / diff preview box
+        preview = str(self._payload.get("preview") or "").strip()
+        self._preview = QLabel(preview)
+        self._preview.setWordWrap(True)
+        self._preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._preview.setStyleSheet(
+            "background:rgba(6,11,30,220); color:#67e8f9; border:1px solid rgba(56,189,248,110); "
+            "border-radius:8px; padding:7px 9px; font-family:Consolas,monospace; font-size:8.8pt;"
+        )
+        if preview:
+            cl.addWidget(self._preview)
+        else:
+            self._preview.hide()
+
+        # Action buttons row
+        self._btn_row = QWidget(self._card)
+        self._btn_row.setStyleSheet("background:transparent;")
+        bl = QHBoxLayout(self._btn_row)
+        bl.setContentsMargins(0, 2, 0, 0)
+        bl.setSpacing(8)
+
+        self._approve_btn = QPushButton("✓  Approve")
+        self._approve_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._approve_btn.setFixedHeight(30)
+        self._approve_btn.setStyleSheet(
+            "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #059669,stop:1 #0891b2); "
+            "color:#ffffff; border:1px solid #34d399; border-radius:9px; padding:3px 16px; "
+            "font-size:9.2pt; font-weight:700; }"
+            "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #10b981,stop:1 #06b6d4); }"
+        )
+        self._approve_btn.clicked.connect(lambda _c=False: self.resolve(True))
+
+        self._deny_btn = QPushButton("✕  Deny")
+        self._deny_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._deny_btn.setFixedHeight(30)
+        self._deny_btn.setStyleSheet(
+            "QPushButton { background:rgba(159,18,57,175); color:#fecdd3; "
+            "border:1px solid #fb7185; border-radius:9px; padding:3px 16px; "
+            "font-size:9.2pt; font-weight:700; }"
+            "QPushButton:hover { background:rgba(225,29,72,225); color:#ffffff; }"
+        )
+        self._deny_btn.clicked.connect(lambda _c=False: self.resolve(False))
+
+        bl.addStretch(1)
+        bl.addWidget(self._deny_btn)
+        bl.addWidget(self._approve_btn)
+        cl.addWidget(self._btn_row)
+
+        # Resolution pill (hidden until Approve / Deny / Cancel)
+        self._result_lbl = QLabel("")
+        self._result_lbl.setStyleSheet("background:transparent;")
+        self._result_lbl.hide()
+        cl.addWidget(self._result_lbl)
+
+        self._accent = accent
+        self._apply_card_border(accent)
+
+    def _apply_card_border(self, border_col: str):
+        self._card.setStyleSheet(
+            f"QFrame {{ background:rgba(16,24,62,225); border:1.4px solid {border_col}; border-radius:14px; }}"
+        )
+
+    def resolve(self, approved: bool, cancelled: bool = False):
+        if self._resolved:
+            return
+        self._resolved = True
+        self._approve_btn.setEnabled(False)
+        self._deny_btn.setEnabled(False)
+        self._btn_row.hide()
+        if cancelled:
+            self._result_lbl.setText("■ Cancelled")
+            self._result_lbl.setStyleSheet("color:#94a3b8; font-size:8.8pt; font-weight:700; background:transparent;")
+            self._apply_card_border("rgba(148,163,184,110)")
+        elif approved:
+            self._result_lbl.setText("✔ Approved by user")
+            self._result_lbl.setStyleSheet("color:#34d399; font-size:8.8pt; font-weight:700; background:transparent;")
+            self._apply_card_border("rgba(52,211,153,165)")
+        else:
+            self._result_lbl.setText("✖ Denied by user")
+            self._result_lbl.setStyleSheet("color:#fb7185; font-size:8.8pt; font-weight:700; background:transparent;")
+            self._apply_card_border("rgba(251,113,133,150)")
+        self._result_lbl.show()
+        self.decided.emit(bool(approved and not cancelled))
+
+    def apply_scale(self, s: float):
+        self._scale = s
+
+    def set_max_width(self, vw: int):
+        if vw > 60:
+            self._card.setMaximumWidth(max(240, vw - 20))
+
+
 class ChatArea(QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1085,6 +1271,20 @@ class ChatArea(QScrollArea):
         self.rows.append(row)
         self._layout.addWidget(row)
         return row
+
+    def add_widget_row(self, widget):
+        if hasattr(widget, "set_max_width"):
+            widget.set_max_width(self.viewport().width())
+        self.rows.append(widget)
+        self._layout.addWidget(widget)
+        return widget
+
+    def remove_bubble(self, row):
+        if row in self.rows:
+            self.rows.remove(row)
+            self._layout.removeWidget(row)
+            row.setParent(None)
+            row.deleteLater()
 
     def apply_scale(self, s):
         self._scale = s
@@ -1190,6 +1390,8 @@ class Bridge(QObject):
     event = pyqtSignal(int, str, str)      # job id, kind, text
     done = pyqtSignal(int, str, bool)      # job id, answer, ok
     ask = pyqtSignal(str, str, object)     # kind, text, holder
+    notify = pyqtSignal(dict)              # background reminder / watcher alert
+    bg_prompt = pyqtSignal(str, dict)      # scheduled task / watcher prompt
 
 
 class _Holder:
@@ -1228,6 +1430,9 @@ class GlassWindow(QWidget):
         self.bridge.event.connect(self._on_event)
         self.bridge.done.connect(self._on_done)
         self.bridge.ask.connect(self._on_ask)
+        self.bridge.notify.connect(self._on_scheduler_notify)
+        self.bridge.bg_prompt.connect(self._on_scheduler_prompt)
+        self._pending_bg_prompts = []
 
         self._jobs = queue.Queue()
         self._busy_lock = threading.Lock()
@@ -1237,6 +1442,11 @@ class GlassWindow(QWidget):
         self._active = None          # job id currently shown as running
         self._cur_id = 0             # job id the worker is executing
         self._busy = False
+        self._streaming = False
+        self._stop_event = threading.Event()
+        self._stopped_ids = set()
+        self._automation_active = False
+        self._click_through_on = False
         self._blur, self._rounded = False, False
         self._opacity = IDLE_OPACITY
         self._scale = 1.0
@@ -1248,6 +1458,17 @@ class GlassWindow(QWidget):
         self._active_log_row = None  # BubbleRow for grouped console/command output
         self._stream_tokens = []
         self._stream_buf = ""
+
+        # Dynamic dock & embedded settings state
+        from ui.settings_store import load_settings
+        from ui.dock_bar import DockBar
+        self._ui_settings = load_settings()
+        self._intro_done = False
+        self._settings_open = False
+        self._modal_open = False
+        self._pending_approvals = []
+        self._pinned = False
+        self._docked = False
 
         # Successive per-phase timing
         self._phase = "idle"         # "idle" | "thinking" | "working" | "generating"
@@ -1263,6 +1484,12 @@ class GlassWindow(QWidget):
         self.setMinimumSize(360, 520)
         self.setMouseTracking(True)
         self.resize(int(BASE_W), int(BASE_H))
+
+        self.dock_bar = DockBar(self._ui_settings)
+        self.dock_bar.expandRequested.connect(self._expand_from_dock)
+        self.dock_bar.settingsUpdated.connect(self._on_dock_settings_updated)
+        self.dock_bar.snoozeRequested.connect(self._on_dock_snooze)
+
         self._build_ui()
         self._apply_scale(1.0)
         self._apply_opacity(self._opacity)
@@ -1279,6 +1506,19 @@ class GlassWindow(QWidget):
         self._stream_timer.setInterval(20)
         self._stream_timer.timeout.connect(self._stream_tick)
 
+        self._blur_dock_timer = QTimer(self)
+        self._blur_dock_timer.setSingleShot(True)
+        self._blur_dock_timer.setInterval(380)
+        self._blur_dock_timer.timeout.connect(self._auto_dock_check)
+
+        self._ct_timer = QTimer(self)
+        self._ct_timer.setInterval(40)
+        self._ct_timer.timeout.connect(self._update_click_through)
+
+        self._esc_timer = QTimer(self)
+        self._esc_timer.setInterval(80)
+        self._esc_timer.timeout.connect(self._poll_esc_kill)
+
         self._clock = QTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.timeout.connect(self._tick_clock)
@@ -1289,6 +1529,16 @@ class GlassWindow(QWidget):
         self._thread.start()
         self.agent.on_event = self._agent_event
         self.chat.add_bubble("welcome", None)
+        try:
+            from core.scheduler import get_scheduler
+            self._scheduler = get_scheduler()
+            self._scheduler.set_callbacks(
+                on_notify=lambda payload: self.bridge.notify.emit(dict(payload)),
+                on_run_prompt=lambda prompt, meta: self.bridge.bg_prompt.emit(str(prompt), dict(meta or {})),
+            )
+            self._scheduler.start()
+        except Exception:
+            self._scheduler = None
 
     # ---- UI construction
     def _build_ui(self):
@@ -1296,31 +1546,52 @@ class GlassWindow(QWidget):
         root.setContentsMargins(10 + EDGE + 4, 10 + EDGE + 2, 10 + EDGE + 4, 10 + EDGE + 4)
         root.setSpacing(6)
 
-        # top bar: title on left, bigger time (HH:MM AM/PM) + min/close on right
+        # top bar: title on left, settings / pin / dock-min / close on right
         self.bar = TopBar(self)
         bl = QHBoxLayout(self.bar)
         bl.setContentsMargins(6, 0, 2, 0)
-        bl.setSpacing(8)
+        bl.setSpacing(6)
         self.title_lbl = QLabel("◈ INFINITY")
         self.clock = QLabel()
         self.clock.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.btn_settings = ChromeButton("settings", self.bar)
+        self.btn_settings.setObjectName("tb")
+        self.btn_settings.setToolTip("Settings (Dynamic Dock, Mini-Widgets & Pinned Apps)")
+        self.btn_settings.clicked.connect(self._toggle_settings)
+        self.btn_pin = ChromeButton("pin", self.bar)
+        self.btn_pin.setObjectName("tb")
+        self.btn_pin.setToolTip("Pin Full GUI open (pause auto-hide to Dock)")
+        self.btn_pin.clicked.connect(self._toggle_pin)
         self.mn = ChromeButton("min", self.bar)
         self.mn.setObjectName("tb")
-        self.mn.clicked.connect(self.showMinimized)
+        self.mn.setToolTip("Hide to Dynamic Dock (or minimize)")
+        self.mn.clicked.connect(self._minimize_or_dock)
         self.cl = ChromeButton("close", self.bar)
         self.cl.setObjectName("close")
+        self.cl.setToolTip("Close Infinity")
         self.cl.clicked.connect(self.close)
-        for b in (self.mn, self.cl):
+        for b in (self.btn_settings, self.btn_pin, self.mn, self.cl):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
         bl.addWidget(self.title_lbl)
         bl.addStretch(1)
+        bl.addWidget(self.btn_settings)
+        bl.addWidget(self.btn_pin)
         bl.addWidget(self.mn)
         bl.addWidget(self.cl)
         root.addWidget(self.bar)
 
         # Main workspace container (hidden during the startup intro)
         self.body_container = QWidget(self)
-        body_layout = QVBoxLayout(self.body_container)
+        outer_body = QVBoxLayout(self.body_container)
+        outer_body.setContentsMargins(0, 0, 0, 0)
+        outer_body.setSpacing(0)
+
+        self.pages = QStackedWidget(self.body_container)
+        self.pages.setStyleSheet("background:transparent;")
+
+        # Page 0: Main Chat + HUD workspace
+        self.chat_page = QWidget(self.pages)
+        body_layout = QVBoxLayout(self.chat_page)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(6)
 
@@ -1360,6 +1631,18 @@ class GlassWindow(QWidget):
         row.addWidget(self.send, 0, Qt.AlignmentFlag.AlignBottom)
         body_layout.addLayout(row)
 
+        # Page 1: Embedded Settings Menu
+        from ui.settings_panel import SettingsPanel
+        self.settings_panel = SettingsPanel(self._ui_settings, self.pages)
+        self.settings_panel.settingsChanged.connect(self._on_settings_changed)
+        self.settings_panel.backRequested.connect(lambda: self._show_settings(False))
+        self.settings_panel.dockNowRequested.connect(self.dock_to_peek)
+        self.settings_panel.modalStateChanged.connect(self._on_modal_state)
+
+        self.pages.addWidget(self.chat_page)
+        self.pages.addWidget(self.settings_panel)
+        outer_body.addWidget(self.pages, 1)
+
         # Full-zoom startup intro overlay (shown first when launched)
         self.intro_overlay = IntroOverlay(self)
         self.intro_overlay.finished.connect(self._on_intro_finished)
@@ -1386,10 +1669,111 @@ class GlassWindow(QWidget):
         self.setGeometry(cx, cy, cur_w, cur_h)
 
     def _on_intro_finished(self):
+        self._intro_done = True
         self.intro_overlay.hide()
         self.body_container.show()
         self._apply_scale(self._compute_scale())
         self.input.setFocus()
+
+    # ---- settings & dynamic dock controls
+    def _toggle_settings(self):
+        if not self._intro_done:
+            return
+        self._show_settings(not self._settings_open)
+
+    def _show_settings(self, open_panel: bool):
+        self._settings_open = bool(open_panel)
+        if self._settings_open:
+            self.settings_panel.load_from(self._ui_settings)
+            self.pages.setCurrentWidget(self.settings_panel)
+            self._blur_dock_timer.stop()
+        else:
+            self.pages.setCurrentWidget(self.chat_page)
+            self.input.setFocus()
+        self.btn_settings.set_active(self._settings_open)
+
+    def _toggle_pin(self):
+        self._pinned = not self._pinned
+        self.btn_pin.set_active(self._pinned)
+        if self._pinned:
+            self._blur_dock_timer.stop()
+            self.btn_pin.setToolTip("Pinned open (click to re-enable auto-hide to Dock)")
+        else:
+            self.btn_pin.setToolTip("Pin Full GUI open (pause auto-hide to Dock)")
+
+    def _on_modal_state(self, active: bool):
+        self._modal_open = bool(active)
+        if self._modal_open:
+            self._blur_dock_timer.stop()
+            self._set_click_through_flag(False)
+
+    def _on_settings_changed(self, cfg: dict):
+        self._ui_settings = dict(cfg)
+        self.dock_bar.apply_settings(self._ui_settings, reposition=True)
+        if not self._ui_settings.get("dock_enabled", True) and self._docked:
+            self._expand_from_dock(open_settings=False)
+        self._update_click_through()
+
+    def _on_dock_settings_updated(self, cfg: dict):
+        self._ui_settings = dict(cfg)
+
+    def _minimize_or_dock(self):
+        if self._intro_done and self._ui_settings.get("dock_enabled", True):
+            self.dock_to_peek()
+        else:
+            self.showMinimized()
+
+    def _should_auto_dock(self) -> bool:
+        return (
+            self._intro_done
+            and bool(self._ui_settings.get("dock_enabled", True))
+            and bool(self._ui_settings.get("auto_hide_on_blur", True))
+            and not self._pinned
+            and not self._busy
+            and not self._streaming
+            and not self._settings_open
+            and not self._modal_open
+            and not self._pending_approvals
+            and not self._docked
+            and not bool(self.input.toPlainText().strip())
+        )
+
+    def _auto_dock_check(self):
+        if not self._should_auto_dock():
+            return
+        if self.isActiveWindow():
+            return
+        if self.frameGeometry().contains(QCursor.pos()):
+            return
+        self.dock_to_peek()
+
+    def dock_to_peek(self):
+        if not self._ui_settings.get("dock_enabled", True):
+            return
+        scr = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+        self._blur_dock_timer.stop()
+        if self._settings_open:
+            self._show_settings(False)
+        self._docked = True
+        self._set_click_through_flag(False)
+        self.hud.pause(True)
+        self.hide()
+        self.dock_bar.set_agent_status(self._status_hud_state, self._status_text)
+        self.dock_bar.show_peek(scr)
+
+    def _expand_from_dock(self, open_settings: bool = False):
+        self._docked = False
+        self._blur_dock_timer.stop()
+        self.dock_bar.hide_dock()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.hud.pause(False)
+        if open_settings:
+            self._show_settings(True)
+        else:
+            self._show_settings(False)
+            QTimer.singleShot(30, self.input.setFocus)
 
     def _sync_send_height(self, h):
         if not hasattr(self, "send"):
@@ -1429,6 +1813,8 @@ class GlassWindow(QWidget):
             fg, bg, bd = "#a5f3fc", "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(8,145,178,165), stop:1 rgba(37,99,235,165))", "#22d3ee"
         self.status_bubble.setText(text)
         self.status_bubble.set_theme(fg, bg, bd, pt, pad_v, pad_h)
+        if hasattr(self, "dock_bar"):
+            self.dock_bar.set_agent_status(hud_state, text)
 
     # ---- per-state timer helpers
     def _reset_timers(self):
@@ -1504,6 +1890,8 @@ class GlassWindow(QWidget):
         """)
 
         self.title_lbl.setStyleSheet(f"color:{CYAN}; font-weight:700; letter-spacing:2px; font-size:{title_pt}pt;")
+        self.btn_settings.setFixedSize(btn_w, btn_h)
+        self.btn_pin.setFixedSize(btn_w, btn_h)
         self.mn.setFixedSize(btn_w, btn_h)
         self.cl.setFixedSize(btn_w, btn_h)
         self.bar.setFixedHeight(max(30, int(round(40 * s))))
@@ -1552,7 +1940,12 @@ class GlassWindow(QWidget):
         super().changeEvent(e)
         hud = getattr(self, "hud", None)
         if hud is not None:
-            hud.pause(self.isMinimized())
+            hud.pause(self.isMinimized() or self._docked)
+        if e.type() == QEvent.Type.ActivationChange:
+            if self.isActiveWindow():
+                self._blur_dock_timer.stop()
+            elif self._should_auto_dock():
+                self._blur_dock_timer.start()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1650,8 +2043,21 @@ class GlassWindow(QWidget):
         self._clock.stop()
         self._wf_timer.stop()
         self._stream_timer.stop()
+        self._blur_dock_timer.stop()
+        self._ct_timer.stop()
+        self._esc_timer.stop()
+        self._cancel_pending_approvals()
+        self._set_click_through_flag(False)
         self.hud.pause(True)
         self._cancel_running()
+        if getattr(self, "_scheduler", None) is not None:
+            try:
+                self._scheduler.stop()
+            except Exception:
+                pass
+        if hasattr(self, "dock_bar"):
+            self.dock_bar.shutdown()
+            self.dock_bar.close()
         QApplication.quit()
         e.accept()
 
@@ -1726,15 +2132,20 @@ class GlassWindow(QWidget):
 
     def _start_token_stream(self, text):
         self._stream_timer.stop()
+        self._streaming = True
         self._stream_buf = ""
         tokens = re.findall(r"\S+\s*|\n", text) or [text]
         batch = max(1, len(tokens) // 70)
         self._stream_tokens = ["".join(tokens[i:i + batch]) for i in range(0, len(tokens), batch)]
+        self._refresh_send_btn()
+        if not self._esc_timer.isActive():
+            self._esc_timer.start()
         self._stream_timer.start()
 
     def _stream_tick(self):
         if not self._stream_tokens:
             self._stream_timer.stop()
+            self._streaming = False
             self._switch_phase("idle")
             self._finalize_workflow(ok=True)
             self._active_wf_row = None
@@ -1746,24 +2157,155 @@ class GlassWindow(QWidget):
         chunk = self._stream_tokens.pop(0)
         self._append_stream_chunk(chunk)
 
+    # ---- click-through & kill-switch guards (keeps Stop button 100% clickable)
+    def _set_click_through_flag(self, on: bool):
+        on = bool(on)
+        if on == self._click_through_on:
+            return
+        self._click_through_on = on
+        try:
+            set_click_through(int(self.winId()), on)
+        except Exception:
+            pass
+
+    def _cursor_over_controls(self) -> bool:
+        if not self.isVisible():
+            return False
+        pos = QCursor.pos()
+        for w in (self.send, self.bar):
+            if w is not None and w.isVisible():
+                tl = w.mapToGlobal(w.rect().topLeft())
+                r = w.rect().translated(tl).adjusted(-14, -14, 14, 14)
+                if r.contains(pos):
+                    return True
+        return False
+
+    def _update_click_through(self):
+        want = (
+            self._busy
+            and self._automation_active
+            and bool(self._ui_settings.get("click_through_automation", True))
+            and not self._modal_open
+            and not self._pending_approvals
+            and not self._settings_open
+            and not self._cursor_over_controls()
+        )
+        self._set_click_through_flag(want)
+
+    def _poll_esc_kill(self):
+        if not (self._busy or self._streaming):
+            self._esc_timer.stop()
+            return
+        try:
+            from core import safety
+            if safety.killed():
+                safety.clear_kill()
+                self._stop()
+        except Exception:
+            pass
+
+    def _refresh_send_btn(self):
+        show_stop = bool(self._busy or self._streaming)
+        self.send.setText("■" if show_stop else "➤")
+        self.send.setProperty("stop", show_stop)
+        self.send.setToolTip("Stop current generation / action (Esc)" if show_stop else "Send message")
+        self._sync_send_height(self.input.height())
+
     # ---- state transitions
+    def _on_dock_snooze(self, message: str, minutes: int):
+        if getattr(self, "_scheduler", None) is not None:
+            try:
+                self._scheduler.snooze_reminder(message, minutes=minutes)
+                self.chat.add_bubble("pill", (f"🔔 Snoozed '{message[:42]}' for {minutes}m", "info"))
+            except Exception:
+                pass
+
+    def _on_scheduler_notify(self, alert: dict):
+        kind = str(alert.get("kind", "reminder")).lower()
+        title = str(alert.get("title") or "Alert")
+        body = str(alert.get("body") or "")
+        full_body = str(alert.get("full_body") or "")
+
+        if full_body:
+            self.chat.add_bubble("bot", full_body)
+        else:
+            icon = "🔔" if kind == "reminder" else ("👁" if kind == "watcher" else "⏰")
+            pkind = "ok" if kind == "watcher" else "info"
+            self.chat.add_bubble("pill", (f"{icon} {title}: {body}", pkind))
+
+        if hasattr(self, "dock_bar") and self._ui_settings.get("dock_enabled", True):
+            if self._docked or self.isMinimized() or not self.isActiveWindow():
+                self.dock_bar.show_notification(alert, return_to_hidden=not self._docked)
+            elif kind == "reminder":
+                try:
+                    from ui.mini_widgets import _play_timer_chime
+                    _play_timer_chime()
+                except Exception:
+                    pass
+
+    def _on_scheduler_prompt(self, prompt: str, meta: dict):
+        pr = (prompt or "").strip()
+        if not pr:
+            return
+        if self._busy or self._streaming or self._pending_approvals:
+            self._pending_bg_prompts.append((pr, meta))
+            return
+        self._dispatch_bg_prompt(pr, meta)
+
+    def _dispatch_bg_prompt(self, prompt: str, meta: dict):
+        label = meta.get("name") or meta.get("source") or "Scheduled"
+        self.chat.add_bubble("pill", (f"⏰ Auto-running ({label}): {prompt[:90]}", "info"))
+        self._stream_timer.stop()
+        self._streaming = False
+        self._stream_tokens.clear()
+        self._stream_buf = ""
+        self._active_wf_row = None
+        self._active_bot_row = None
+        self._active_log_row = None
+        self._next_id += 1
+        self._active = self._next_id
+        self._reset_timers()
+        self._ensure_workflow_row()
+        self._set_busy(True, hud_state="working", status_text="Scheduled")
+        self._switch_phase("thinking")
+        self._jobs.put((self._next_id, prompt))
+
+    def _drain_pending_bg_prompts(self):
+        if self._pending_bg_prompts and not self._busy and not self._streaming and not self._pending_approvals:
+            pr, meta = self._pending_bg_prompts.pop(0)
+            self._dispatch_bg_prompt(pr, meta)
+
     def _set_busy(self, busy, hud_state=None, status_text=None):
         self._busy = busy
+        if not busy:
+            self._automation_active = False
         target_state = hud_state if hud_state else ("working" if busy else "idle")
         self.hud.set_state(target_state)
         if status_text is not None:
             self._apply_status_bubble(status_text, target_state)
-        self.send.setText("■" if busy else "➤")
-        self.send.setProperty("stop", busy)
-        self._sync_send_height(self.input.height())
+        self._refresh_send_btn()
         self._fade_to(WORK_OPACITY if busy else IDLE_OPACITY)
-        set_click_through(int(self.winId()), busy)
+        if busy:
+            self._blur_dock_timer.stop()
+            if not self._ct_timer.isActive():
+                self._ct_timer.start()
+            if not self._esc_timer.isActive():
+                self._esc_timer.start()
+            self._update_click_through()
+        else:
+            self._ct_timer.stop()
+            if not self._streaming:
+                self._esc_timer.stop()
+                if getattr(self, "_pending_bg_prompts", None):
+                    QTimer.singleShot(450, self._drain_pending_bg_prompts)
+            self._set_click_through_flag(False)
 
     def _submit(self):
         text = self.input.toPlainText().strip()
-        if not text or self._busy:
+        if not text or self._busy or self._streaming:
             return
         self._stream_timer.stop()
+        self._streaming = False
         self._stream_tokens.clear()
         self._stream_buf = ""
         self._active_wf_row = None
@@ -1780,15 +2322,28 @@ class GlassWindow(QWidget):
         self._jobs.put((self._next_id, text))
 
     def _send_clicked(self):
-        if self._busy:
+        if self._busy or self._streaming:
             self._stop()
         else:
             self._submit()
 
     def _stop(self):
+        if not (self._busy or self._streaming or self._active is not None):
+            return
+        with self._busy_lock:
+            if self._active is not None:
+                self._stopped_ids.add(self._active)
+            if self._cur_id:
+                self._stopped_ids.add(self._cur_id)
         self._active = None
+        self._cancel_pending_approvals()
+        self._streaming = False
+        self._automation_active = False
         self._stream_timer.stop()
         self._stream_tokens.clear()
+        self._ct_timer.stop()
+        self._esc_timer.stop()
+        self._set_click_through_flag(False)
         self._switch_phase("idle")
         self._finalize_workflow(ok=False)
         self._active_wf_row = None
@@ -1797,8 +2352,33 @@ class GlassWindow(QWidget):
         self._cancel_running()
         self.chat.add_bubble("pill", ("■ Stopped", "dim"))
         self._set_busy(False, hud_state="idle", status_text="Idle")
+        self.input.setFocus()
+
+    def _abort_llm_http(self):
+        """Force-close active Ollama httpx connection so blocking chat() aborts immediately."""
+        try:
+            llm = getattr(self.agent, "llm", None)
+            client = getattr(llm, "client", None)
+            http = getattr(client, "_client", None)
+            if http is not None and not getattr(http, "is_closed", False):
+                http.close()
+        except Exception:
+            pass
+
+    def _ensure_llm_client(self):
+        """Recreate Ollama's httpx client if a previous Stop closed it."""
+        try:
+            llm = getattr(self.agent, "llm", None)
+            client = getattr(llm, "client", None)
+            http = getattr(client, "_client", None)
+            if llm is not None and (client is None or getattr(http, "is_closed", False)):
+                import ollama
+                llm.client = ollama.Client(host=getattr(llm, "host", None))
+        except Exception:
+            pass
 
     def _cancel_running(self):
+        self._stop_event.set()
         try:
             from core import safety
             safety.KILL.set()
@@ -1809,10 +2389,18 @@ class GlassWindow(QWidget):
             tools.STATE["abort"] = True
         except Exception:
             pass
+        # 1) Immediately break out of any blocking Ollama HTTP socket read
+        self._abort_llm_http()
+        # 2) Also raise AgentStopped inside the worker thread for pure-Python loops
         with self._busy_lock:
             if self._worker_busy and self._worker_tid:
-                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self._worker_tid),
-                                                           ctypes.py_object(AgentStopped))
+                try:
+                    ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                        ctypes.c_ulong(self._worker_tid),
+                        ctypes.py_object(AgentStopped),
+                    )
+                except Exception:
+                    pass
 
     # ---- signals from worker (UI thread)
     def _on_event(self, jid, kind, text):
@@ -1829,9 +2417,23 @@ class GlassWindow(QWidget):
                 self._active_log_row.update_content(self._active_log_row.payload)
             return
 
+        if kind == "stream_reset":
+            if self._active_bot_row is not None:
+                self.chat.remove_bubble(self._active_bot_row)
+                self._active_bot_row = None
+            self._stream_buf = ""
+            self.hud.set_state("working")
+            self._apply_status_bubble("Thinking", "working")
+            return
+
+        if kind == "route":
+            if text:
+                self._add_workflow_step("ok", f"Routed: {text}")
+            return
+
         if kind in ("token", "stream", "chunk", "delta"):
             self.hud.set_state("generating")
-            self._apply_status_bubble("Processing", "generating")
+            self._apply_status_bubble("Generating", "generating")
             if self._phase != "generating":
                 self._switch_phase("generating")
             self._append_stream_chunk(text)
@@ -1849,9 +2451,14 @@ class GlassWindow(QWidget):
             self._apply_status_bubble("Processing", "working")
             if self._phase != "working":
                 self._switch_phase("working")
+            if any(k in text.lower() for k in ("gmail_compose", "web_research")):
+                self._automation_active = True
+                self._update_click_through()
             short = text if len(text) < 70 else text[:67] + "…"
             self._add_workflow_step("pending", short)
         elif kind == "skill_end":
+            self._automation_active = False
+            self._update_click_through()
             self._resolve_workflow_step("ok")
         elif kind == "tool_call":
             self.hud.set_state("working")
@@ -1860,8 +2467,13 @@ class GlassWindow(QWidget):
                 self._switch_phase("working")
             m = re.search(r"(?:\]\s*|⚙\s*)(\w+)\(", text)
             tool_name = m.group(1) if m else "tool"
+            if tool_name in _AUTOMATION_TOOLS:
+                self._automation_active = True
+                self._update_click_through()
             self._add_workflow_step("pending", f"Tool: {tool_name}")
         elif kind == "tool_result":
+            self._automation_active = False
+            self._update_click_through()
             failed = bool(re.search(r"(?:->|→)\s*(Error|Failed|Exception)", text, re.IGNORECASE))
             self._resolve_workflow_step("err" if failed else "ok")
             self._apply_status_bubble("Processing", "working")
@@ -1884,7 +2496,7 @@ class GlassWindow(QWidget):
             return
 
         if self._active_bot_row is not None:
-            if answer and len(answer) > len(self._stream_buf):
+            if answer and answer.strip() != self._stream_buf.strip():
                 self._active_bot_row.update_content(answer)
             self._switch_phase("idle")
             self._finalize_workflow(ok=True)
@@ -1895,6 +2507,7 @@ class GlassWindow(QWidget):
             self.input.setFocus()
         elif answer:
             self._switch_phase("generating")
+            self._streaming = True
             self._set_busy(False, hud_state="generating", status_text="Processing")
             self._start_token_stream(answer)
         else:
@@ -1905,27 +2518,75 @@ class GlassWindow(QWidget):
             self._set_busy(False, hud_state="idle", status_text="Idle")
             self.input.setFocus()
 
+    def _cancel_pending_approvals(self):
+        pending = list(getattr(self, "_pending_approvals", []))
+        self._pending_approvals.clear()
+        for card, holder in pending:
+            try:
+                card.resolve(False, cancelled=True)
+            except Exception:
+                pass
+            holder.value = False
+            holder.ev.set()
+
+    def _parse_approval_payload(self, text: str) -> dict:
+        raw = str(text or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                pass
+        return {
+            "title": "Confirm Action",
+            "reason": raw,
+            "preview": "",
+            "risk": "medium",
+            "details": "",
+        }
+
     def _on_ask(self, kind, text, holder):
+        self._set_click_through_flag(False)
+        if self._docked:
+            self._expand_from_dock(open_settings=False)
+        if self._settings_open:
+            self._show_settings(False)
         self.raise_()
         self.activateWindow()
+
+        if kind == "confirm":
+            payload = self._parse_approval_payload(text)
+            card = ApprovalCard(payload, scale=self._scale, parent=self.chat)
+            entry = (card, holder)
+            self._pending_approvals.append(entry)
+            self.hud.set_state("generating")
+            self._apply_status_bubble("Approval needed", "generating")
+
+            def _finish(approved: bool):
+                if entry in self._pending_approvals:
+                    self._pending_approvals.remove(entry)
+                holder.value = bool(approved)
+                holder.ev.set()
+                if self._busy and not self._pending_approvals:
+                    self.hud.set_state("working")
+                    self._apply_status_bubble("Processing", "working")
+
+            card.decided.connect(_finish)
+            self.chat.add_widget_row(card)
+            QTimer.singleShot(30, lambda: self.chat.verticalScrollBar().setValue(self.chat.verticalScrollBar().maximum()))
+            return
+
+        self._modal_open = True
         try:
-            if kind == "confirm":
-                box = QMessageBox(self)
-                box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-                box.setIcon(QMessageBox.Icon.Warning)
-                box.setWindowTitle("Infinity")
-                box.setText(text)
-                box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                box.setDefaultButton(QMessageBox.StandardButton.No)
-                holder.value = box.exec() == QMessageBox.StandardButton.Yes
-            else:
-                dlg = QInputDialog(self)
-                dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-                dlg.setWindowTitle("Infinity")
-                dlg.setLabelText(text)
-                ok = dlg.exec()
-                holder.value = dlg.textValue().strip() if ok else ""
+            dlg = QInputDialog(self)
+            dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            dlg.setWindowTitle("Infinity")
+            dlg.setLabelText(text)
+            ok = dlg.exec()
+            holder.value = dlg.textValue().strip() if ok else ""
         finally:
+            self._modal_open = False
             holder.ev.set()
 
     # ---- worker thread
@@ -1935,8 +2596,9 @@ class GlassWindow(QWidget):
     def _ask_from_worker(self, kind, text):
         h = _Holder()
         self.bridge.ask.emit(kind, text, h)
-        while not h.ev.wait(0.2):
-            pass
+        while not h.ev.wait(0.15):
+            if self._stop_event.is_set():
+                return False if kind == "confirm" else ""
         return h.value
 
     def _run_command(self, line):
@@ -1964,6 +2626,15 @@ class GlassWindow(QWidget):
                 with self._busy_lock:
                     self._worker_busy = True
                     self._cur_id = jid
+                with self._busy_lock:
+                    already_stopped = jid in self._stopped_ids
+                if already_stopped:
+                    with self._busy_lock:
+                        self._worker_busy = False
+                        self._stopped_ids.discard(jid)
+                    continue
+                self._stop_event.clear()
+                self._ensure_llm_client()
                 if safety:
                     safety.clear_kill()
                 if tools:
@@ -1981,15 +2652,33 @@ class GlassWindow(QWidget):
                             QTimer.singleShot(0, self.chat.clear_all)
                     else:
                         answer = self.agent.run(text) or "Done."
+                    with self._busy_lock:
+                        was_stopped = (jid in self._stopped_ids) or self._stop_event.is_set()
+                    if was_stopped:
+                        self._rollback(snap)
+                        answer, ok = "", True
                 except AgentStopped:
                     self._rollback(snap)
+                    self._ensure_llm_client()
                     answer, ok = "", True
                 except Exception as e:
                     self._rollback(snap)
-                    answer, ok = f"Error: {e}", False
+                    self._ensure_llm_client()
+                    with self._busy_lock:
+                        was_stopped = (jid in self._stopped_ids) or self._stop_event.is_set()
+                    if was_stopped:
+                        answer, ok = "", True
+                    else:
+                        answer, ok = f"Error: {e}", False
                 finally:
                     with self._busy_lock:
                         self._worker_busy = False
+                        was_stopped = (jid in self._stopped_ids) or self._stop_event.is_set()
+                        self._stopped_ids.discard(jid)
+                    if was_stopped:
+                        self._ensure_llm_client()
+                        if safety:
+                            safety.clear_kill()
                 self.bridge.done.emit(jid, answer, ok)
             except AgentStopped:
                 with self._busy_lock:

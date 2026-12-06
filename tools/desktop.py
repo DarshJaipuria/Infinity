@@ -1,7 +1,7 @@
-"""Desktop helpers ported from functions/desktop_functions.py.
+"""Desktop & Windows UI Automation (UIA) tools for Infinity.
 
-The mouse/keyboard tools themselves live in hands.py and eyes.py (kill-switch guarded);
-this module adds the pieces that only existed in the old functions/ layer.
+Provides fast, update-resilient Windows app interaction via UIA (list_windows,
+focus_window, inspect_ui, click_ui, type_ui, read_ui_text) plus keyboard shortcut search.
 """
 import math
 import os
@@ -10,17 +10,90 @@ import time
 
 import config
 from core import desktop as _desktop
+from core import uia_engine as _uia
 from . import tool, hands
 
 
-@tool(description="Bring a window to the front by part of its title, e.g. 'Notepad' or 'Chrome'.", category="desktop")
+@tool(description="List all visible open desktop windows (e.g. Chrome, VS Code, Spotify, File Explorer).", category="desktop")
+def list_windows() -> str:
+    wins = _uia.list_open_windows(include_infinity=False)
+    if not wins:
+        return "No visible open windows detected."
+    lines = [
+        f"{i}. {w['title']}" + (" [minimized]" if w.get("minimized") else "")
+        for i, w in enumerate(wins[:30], 1)
+    ]
+    return "Open Windows:\n" + "\n".join(lines)
+
+
+@tool(description="Bring a window to the front by part of its title, e.g. 'Notepad', 'Chrome', 'VS Code', or 'Spotify'.", category="desktop")
 def focus_window(app_name: str) -> str:
-    hwnd = _desktop.find_window(app_name)
+    hwnd, title = _uia.resolve_window(app_name)
     if not hwnd:
-        return f"No visible window with '{app_name}' in its title."
+        hwnd = _desktop.find_window(app_name)
+    if not hwnd:
+        return f"No visible window with '{app_name}' in its title. Call list_windows() to see open apps."
     if _desktop.focus_window(hwnd):
-        return f"Focused window: {_desktop.foreground_title()}"
-    return f"Found '{app_name}' but Windows would not bring it to the front. Try again."
+        return f"Focused window: {_desktop.foreground_title() or title}"
+    return f"Found '{title or app_name}' but Windows would not bring it to the front. Try again."
+
+
+@tool(
+    description=(
+        "Inspect interactive buttons, tabs, menus, links, and text fields in an open Windows app "
+        "(Chrome, VS Code, Spotify, File Explorer, etc.) using fast Windows UI Automation. "
+        "Returns [#id] ControlType \"Name\" (x, y) refs you can pass to click_ui or type_ui."
+    ),
+    category="desktop",
+)
+def inspect_ui(app_name: str = "", filter_text: str = "", max_items: int = 35) -> str:
+    return _uia.inspect_ui(app_name=app_name, filter_text=filter_text, max_items=max_items)
+
+
+@tool(
+    description=(
+        "Click a button, tab, link, menu item, or control in an open Windows app by its accessibility "
+        "name (e.g. 'Play', 'New Tab', 'Extensions', 'Save') or '#id' from inspect_ui. Works even on "
+        "icon-only buttons and survives UI redesigns; falls back to OCR if needed."
+    ),
+    category="desktop",
+)
+def click_ui(target: str, app_name: str = "", control_type: str = "", index: int = 1) -> str:
+    return _uia.click_ui(target=target, app_name=app_name, control_type=control_type, index=index)
+
+
+@tool(
+    description=(
+        "Type text into a search box, address bar, or text input inside an open Windows app by its "
+        "accessibility label (e.g. 'Address and search bar', 'Search') or '#id' from inspect_ui."
+    ),
+    category="desktop",
+)
+def type_ui(
+    target: str,
+    text: str,
+    app_name: str = "",
+    clear_first: bool = True,
+    press_enter: bool = False,
+) -> str:
+    return _uia.type_ui(
+        target=target,
+        text=text,
+        app_name=app_name,
+        clear_first=clear_first,
+        press_enter=press_enter,
+    )
+
+
+@tool(
+    description=(
+        "Read visible text and input values directly from an open Windows app using Windows UI Automation. "
+        "Much faster and more accurate than screenshot OCR."
+    ),
+    category="desktop",
+)
+def read_ui_text(app_name: str = "", max_chars: int = 4000) -> str:
+    return _uia.read_ui_text(app_name=app_name, max_chars=max_chars)
 
 
 def _tokens(text):

@@ -17,6 +17,8 @@ if os.path.isfile(CONFIG_JSON_PATH):
 MODEL = _json_cfg.get("model_id", "qwen3.5:4b")
 OLLAMA_HOST = _json_cfg.get("ollama_host", os.getenv("OLLAMA_HOST", "http://localhost:11434"))
 THINK = False
+STREAMING = bool(_json_cfg.get("streaming", True))
+TOOL_PRUNING = bool(_json_cfg.get("tool_pruning", True))
 
 # Context and Token Limits
 NUM_CTX = int(_json_cfg.get("context_length", 12288))
@@ -114,7 +116,15 @@ You have access to specialized skills and direct tools:
   - find_item(name, root), list_folder(path), path_exists(path): search for files by name/keywords or list folder contents (e.g. in E:\\assignments).
   - read_file(path), read_pdf(path), read_docx(path), read_image(path), read_csv(path), read_json(path): read text, PDFs (all pages), Word documents, images, CSVs, or JSON files.
   - create_file, write_file, patch_file, create_folder, copy_item, move_item, rename_item, delete_item: create, modify, copy, move, rename, or delete files and folders.
-- Screen, Vision & Mouse/Keyboard Tools:
+- Windows UI Automation (UIA) — FASTEST & PREFERRED for Apps (Chrome, VS Code, Spotify, File Explorer, Notepad):
+  - list_windows(): list all open desktop windows.
+  - focus_window(app_name): bring an open window to the front.
+  - inspect_ui(app_name, filter_text): read live interactive buttons, tabs, menus, links, and text fields with [#id] refs in milliseconds.
+  - click_ui(target, app_name): click any button, tab, menu, or icon-only control by accessibility label or #id (auto-falls back to OCR if needed).
+  - type_ui(target, text, app_name, press_enter): focus an input box/search bar by label or #id and type into it.
+  - read_ui_text(app_name): read visible text directly from a window's accessibility tree (faster and cleaner than OCR).
+  - search_shortcut(query): look up Windows/app keyboard shortcuts.
+- Screen, Vision & Mouse/Keyboard Fallback Tools (use for games, images, or custom canvases):
   - get_mouse_position: get the current X and Y coordinates of the user's mouse cursor immediately.
   - get_screen_size, get_active_window: get screen dimensions or active window title.
   - take_screenshot: capture a screenshot of the screen and save it to a file.
@@ -124,6 +134,17 @@ You have access to specialized skills and direct tools:
   - get_weather: get current weather for any city.
   - web_search, read_webpage, wiki_summary: search the web, fetch live prices/news/facts, or read Wikipedia.
   - web_research: research a topic in depth or type organized research notes into Notepad.
+- Safe PowerShell & Windows OS Control (3-Tier Safety Gate):
+  - run_powershell(command, cwd): run PowerShell commands (read-only auto-runs; mutating prompts inline Approve/Deny; critical OS/system paths are hard-blocked).
+  - git_command(args, repo_path): run Git commands (status/log/diff/branch auto-run; commit/push/reset/checkout prompt inline Approve/Deny).
+  - get_clipboard(), set_clipboard(text): read or write Windows clipboard text.
+  - list_processes(filter_name, sort_by, top_n), kill_process(target, force): inspect running processes or terminate a user app (critical OS processes hard-blocked; user apps prompt inline Approve/Deny).
+  - snap_window(app_name, position): snap any window cleanly to left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center, maximize, minimize, or restore.
+- Background Scheduler & Folder Watchers (Proactive Automations):
+  - set_reminder(message, when): set one-off or recurring natural-language reminders (e.g. 'in 15 minutes', 'at 6:30 pm', 'tomorrow at 9am', 'every day at 8am') that pop up on the Dynamic Edge Dock with chime + Snooze/Dismiss.
+  - schedule_task(name, prompt, when): schedule any Infinity prompt to run automatically in the background.
+  - watch_folder(folder, action, pattern, prompt, include_existing): watch a folder (e.g. 'Downloads', 'Desktop', or full path) with action='organize' (auto-sort new files by type without overwriting), 'summarize_pdf' (auto-summarize new PDFs/docs via local Ollama into .summary.md), 'notify', or 'run_prompt'.
+  - list_automations(), delete_automation(item_id), toggle_automation(item_id, enabled): inspect, remove, pause, or resume reminders, scheduled tasks, and folder watchers.
 - Application Skills:
   - write_code: write and auto-test a complete program, script, or GUI game.
   - gmail_compose: compose or draft an email in Gmail.
@@ -144,7 +165,7 @@ def update_from_json():
     """Reload settings from config.json dynamically."""
     global MODEL, OLLAMA_HOST, NUM_CTX, CTX_TOKEN, BUFFER_TOKEN
     global N_RETRY, MAX_CHARACTERS, KEEP_IMAGES, RES_X, RES_Y, PRIMARY_MONITOR
-    global DISABLED_TOOLS, DISABLED_TOOL_CATEGORIES
+    global DISABLED_TOOLS, DISABLED_TOOL_CATEGORIES, STREAMING, TOOL_PRUNING
     if os.path.isfile(CONFIG_JSON_PATH):
         try:
             with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as f:
@@ -163,6 +184,8 @@ def update_from_json():
             PRIMARY_MONITOR = int(cfg.get("primary_monitor", PRIMARY_MONITOR))
             DISABLED_TOOLS = list(cfg.get("disabled_tools", []))
             DISABLED_TOOL_CATEGORIES = list(cfg.get("disabled_tool_categories", []))
+            STREAMING = bool(cfg.get("streaming", STREAMING))
+            TOOL_PRUNING = bool(cfg.get("tool_pruning", TOOL_PRUNING))
             import sys
             if "core.tool_registry" in sys.modules:
                 reg = sys.modules["core.tool_registry"].registry

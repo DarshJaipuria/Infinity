@@ -1,3 +1,4 @@
+import json
 from . import tool
 from core import memory
 
@@ -13,17 +14,42 @@ def _default_ask(question):
     return input(f"\n? {question}\n   > ").strip()
 
 
+def _format_cli_confirm(payload) -> str:
+    if isinstance(payload, dict):
+        title = str(payload.get("title") or "Approval Required")
+        risk = str(payload.get("risk") or "medium").upper()
+        reason = str(payload.get("reason") or "")
+        details = str(payload.get("details") or "")
+        preview = str(payload.get("preview") or "")
+        lines = [
+            "",
+            "=" * 60,
+            f"!  [{risk}] {title}",
+        ]
+        if reason:
+            lines.append(f"   Reason : {reason}")
+        if details:
+            lines.append(f"   Details: {details}")
+        if preview:
+            lines.append("   Preview:")
+            for pl in preview.splitlines()[:12]:
+                lines.append(f"     {pl}")
+        lines.append("=" * 60)
+        return "\n".join(lines) + "\n   Approve? [y/N]: "
+    return f"\n!  {payload} [y/N]: "
+
+
 def _default_confirm(message):
     if desktop:
         desktop.return_to_terminal()
-    return input(f"\n!  {message} [y/N]: ").strip().lower() in ("y", "yes")
+    return input(_format_cli_confirm(message)).strip().lower() in ("y", "yes")
 
 
 _handlers = {"ask": _default_ask, "confirm": _default_confirm}
 
 
 def set_handlers(ask=None, confirm=None):
-    """The GUI calls this to show dialogs instead of terminal prompts."""
+    """The GUI calls this to show inline approval cards / dialogs instead of terminal prompts."""
     if ask:
         _handlers["ask"] = ask
     if confirm:
@@ -31,8 +57,15 @@ def set_handlers(ask=None, confirm=None):
 
 
 def confirm_action(message):
-    """Used by dangerous tools. Returns True only if the user typed y/yes."""
-    return _handlers["confirm"](message)
+    """Request user approval (accepts a plain string OR a structured approval dict).
+    Returns True only if the user explicitly clicks Approve / types y.
+    """
+    handler = _handlers["confirm"]
+    if handler is _default_confirm:
+        return handler(message)
+    if isinstance(message, dict):
+        return bool(handler(json.dumps(message, ensure_ascii=False)))
+    return bool(handler(str(message)))
 
 
 @tool(
