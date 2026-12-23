@@ -1,0 +1,60 @@
+# =============================================================================
+#  Infinity - Python dependencies
+# =============================================================================
+#  Platform : Windows 10 / 11 (64-bit)
+#  Python   : 3.11, 3.12, or 3.13 (3.12 recommended).
+#
+#  Install  : .venv\Scripts\python.exe -m pip install -r requirements.txt
+# =============================================================================
+
+# --- Model connection and terminal UI (required) -----------------------------
+ollama>=0.5,<1            # local Ollama server client
+rich>=13.7,<16            # live streaming output in the terminal
+
+# --- Tool registry and argument validation (required) ------------------------
+pydantic>=2.5,<3          # auto-generated tool schemas + argument validation
+
+# --- Mouse, keyboard, screen & Windows UI Automation (required) --------------
+pyautogui>=0.9.54,<1      # mouse + keyboard control
+pywin32>=306; sys_platform == "win32"       # window handling (win32gui / win32con)
+pywinauto>=0.6.9,<1; sys_platform == "win32" # Windows UI Automation
+mss>=9.0,<11              # fast in-memory screen capture
+numpy>=1.26,<3            # image math for screenshots
+Pillow>=10.4,<14          # screenshots and image handling
+opencv-python>=4.8,<5     # canvas / swatch detection, annotated screenshots
+
+# --- Screen reading: OCR fallback (required for click_text, read_screen_text) -
+rapidocr>=3.0,<4          # OCR engine (downloads small models on first use)
+onnxruntime>=1.18,<2      # runs the OCR models
+
+# --- Desktop GUI (optional: without it Infinity falls back to --cli) ---------
+PyQt6>=6.6,<7             # Liquid-Glass GUI & Dynamic Edge Dock
+
+# --- Web research (web_research skill) ---------------------------------------
+ddgs>=9,<10               # DuckDuckGo search
+requests>=2.31,<3         # HTTP, Wikipedia, weather
+beautifulsoup4>=4.12,<5   # clean text from web pages
+curl_cffi>=0.7,<1         # browser-like page fetching
+
+# --- Reading documents (PDF, DOCX) -------------------------------------------
+pypdf>=4,<8               # read_pdf
+python-docx>=1.1,<2       # read_docx
+
+# --- Code writing & token counting (optional, recommended) -------------------
+pyflakes>=3,<5            # static checks in self-testing Code Lab
+tiktoken>=0.7,<1          # token counting for chat history (falls back to estimate)
+
+# --- Voice engine (CPU-only STT + TTS, optional) -----------------------------
+faster-whisper>=1.0,<2    # CPU int8 speech-to-text (base.en)
+sounddevice>=0.4,<1       # microphone capture
+edge-tts>=6.1,<8          # neural TTS
+pygame>=2.5,<3            # audio playback for TTS
+pyttsx3>=2.90,<3          # offline TTS fallback
+
+# --- Google Workspace plugin (optional: Gmail, Calendar, Drive, Tasks) -------
+google-api-python-client>=2.100,<3
+google-auth-httplib2>=0.2,<1
+google-auth-oauthlib>=1.2,<2
+
+# --- Extra tools (optional; loads only if installed) -------------------------
+wikipedia-api>=0.7,<1     # wiki_search

@@ -1,0 +1,17 @@
+{
+    "ollama_host": "http://localhost:11434",
+    "model_id": "qwen3.5:4b",
+    "context_length": 8192,
+    "buffer_token": 1024,
+    "primary_monitor": 1,
+    "screen_resolution": {
+        "x": 1920,
+        "y": 1080
+    },
+    "keep_images": 1,
+    "n_retry": 3,
+    "max_characters": 10000,
+    "streaming": true,
+    "tool_pruning": true,
+    "keep_alive": "15m"
+}

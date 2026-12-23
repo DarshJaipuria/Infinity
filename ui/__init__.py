@@ -1,0 +1,1 @@
+"""Infinity Glass GUI package."""
